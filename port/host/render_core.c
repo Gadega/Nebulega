@@ -33,6 +33,10 @@ static uint32_t gWidth, gHeight;
 void render_blank_frame(void) {
     static uint32_t frame;
     if (!gB) return;
+    {   /* a resolution asked for meanwhile (the setup screen shows itself at 1080p) */
+        uint32_t w = gWidth, h = gHeight;
+        if (gB->resize && gB->resize(&w, &h)) gWidth = w, gHeight = h;
+    }
     if (gB->frame_begin) gB->frame_begin();
     gB->clear(0x0A1430FFu, 1, 1);
     gB->show(++frame);
@@ -408,6 +412,7 @@ void render_texture_update(void* user, uint32_t texture, const void* bytes, uint
 }
 
 static RTexture* target_of(uint32_t id);
+RTexture* render_movie_plane(uint32_t plane) __attribute__((weak)); /* render_rsx.c */
 uint32_t gTargetsFreed;
 void render_texture_free(void* user, uint32_t texture) {
     (void)user;
@@ -1370,7 +1375,9 @@ int gGpuOff = SMG_GPU_OFF; /* debug (debug.c): the CPU transforms everything */
 int gSuspectCpu = 0;
 static int suspect_material(uint64_t pixel) {
     return pixel == 0x99265d76e8ece1efull || pixel == 0xd21bc1528a941fb6ull || pixel == 0x3cfbd10ca5507e11ull ||
-           pixel == 0xc6c870633469b505ull || pixel == 0x056bbfd4e15b15aeull;
+           pixel == 0xc6c870633469b505ull || pixel == 0x056bbfd4e15b15aeull ||
+           /* Peach's castle lake (2026-11-28): the screen-copy bottom, its pattern layers and the shine */
+           pixel == 0xfca1149b55822346ull || pixel == 0x791a8f056a059f54ull || pixel == 0x120591cfd7ba9085ull;
 }
 static uint32_t gGpuDraws;
 
@@ -1657,7 +1664,9 @@ static void dump_draw(const RDraw* dp, const Pipeline* pl, const float (*vrows)[
             for (uint32_t k = 0; k < d.pixel_row_count; k++)
                 smg_log("[dump]  m[%u] %g %g %g %g\n", k, d.pixel_rows[k][0], d.pixel_rows[k][1], d.pixel_rows[k][2], d.pixel_rows[k][3]);
             if (d.gpu) {
-                for (uint32_t r = 4; r < 11 && r < d.gpu->row_count; r++)
+                /* every row a texgen of the eye position can use: the projection (0-3), the view (4-5), the material's
+                   (6-17) and the draw matrix (18-20) */
+                for (uint32_t r = 0; r < 21 && r < d.gpu->row_count; r++)
                     smg_log("[dump]  rc[%u] %g %g %g %g\n", r, d.gpu->rows[r][0], d.gpu->rows[r][1], d.gpu->rows[r][2], d.gpu->rows[r][3]);
                 for (uint32_t i = 0; i < d.gpu->vertex_count && i < 4; i++) {
                     float in[GPU_VERTEX_FLOATS];
@@ -2161,7 +2170,10 @@ static void draw_item(const NebulaFrameList* l, const NebulaFrameItem* it) {
             map->filter_valid = 1; map->min_linear = ft->min_linear;
             map->mip_filter = ft->mip_filter; map->anisotropy = ft->anisotropy;
             map->min_lod = ft->min_lod; map->max_lod = ft->max_lod; map->lod_bias = ft->lod_bias;
-            if ((ft->texture & 0x80000000u) && target_of(ft->texture)->backend) {
+            if (ft->texture >= NEBULA_TEXTURE_MOVIE_Y && ft->texture <= NEBULA_TEXTURE_MOVIE_V) {
+                /* the movie's planes: the backend's own (render_rsx.c, decoded by movie.c) */
+                if (render_movie_plane) map->texture = render_movie_plane(ft->texture - NEBULA_TEXTURE_MOVIE_Y);
+            } else if ((ft->texture & 0x80000000u) && target_of(ft->texture)->backend) {
                 map->texture = target_of(ft->texture);
             } else if (ft->texture != 0 && ft->texture <= gTexturesCount &&
                 (gTextures[ft->texture - 1].backend || gB->texture_made || texture_ready(&gTextures[ft->texture - 1]))) {
@@ -2369,6 +2381,7 @@ static void render_submit_body(NebulaFrameList* l) {
                 if (pass->kind == NEBULA_PASS_DRAW) gDrops[DROP_TARGET] += pass->item_count;
                 continue;
             }
+            tgt->screen_copy = pass->kind == NEBULA_PASS_COPY_FRAME || pass->kind == NEBULA_PASS_TAKE_FRAME;
             if (pass->kind == NEBULA_PASS_COPY_FRAME || pass->kind == NEBULA_PASS_TAKE_FRAME) {
                 gB->copy_frame(tgt, w, h);
                 continue;

@@ -51,6 +51,8 @@ extern uint32_t gWrittenVertices;  /* render_core.c */
 static uint32_t gWrittenDraws;
 #include "shaders/glare_test.h"
 static uint32_t gMaterialFixDraws[5];
+static uint32_t gScreenPicks; /* draws whose projected reads took the screen place (scrmaps) */
+extern int gRefractMode;
 #include "particle_fast.h"
 static uint32_t gParticleFast,gParticleFull;
 
@@ -754,14 +756,16 @@ static int drain_rsx(void) {
     return 1;
 }
 static int rsx_resize(uint32_t* w, uint32_t* h) {
-    const int iw = gIntWanted, ow = gOutWanted;
+    const int iw = gIntWanted;
+    int ow = gOutWanted;
     if (iw < 0 && ow < 0) return 0;
     gIntWanted = gOutWanted = -1;
     if (!drain_rsx()) {
         smg_log("[rsx] resolution change: the RSX did not finish; not changed\n");
         return 0;
     }
-    if (ow >= 0 && ow != gOutIdx) {
+    if (!gScaled && ow < 0) ow = gOutIdx; /* the frame was the display: display buffers of their own first */
+    if (ow >= 0 && (ow != gOutIdx || !gScaled)) {
         static const uint8_t kOutModes[3] = {VIDEO_RESOLUTION_480, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_1080};
         videoResolution res;
         videoConfiguration cfg;
@@ -795,6 +799,7 @@ static int rsx_resize(uint32_t* w, uint32_t* h) {
                     if (gDispDepth) rsxFree(gDispDepth);
                     gDispDepth = depth, gDispDepthOffset = doff;
                     gOutW = res.width, gOutH = res.height, gOutIdx = ow, gResNow = ow;
+                    gScaled = 1;
                     gcmSetFlipMode(GCM_FLIP_VSYNC); /* rsx_frame_begin sets the wanted mode again */
                     smg_log("[rsx] output now %ux%u\n", gOutW, gOutH);
                 }
@@ -802,7 +807,8 @@ static int rsx_resize(uint32_t* w, uint32_t* h) {
         }
     }
     int internalChanged = 0;
-    if (iw >= 0) {
+    if (iw >= 0 && !gScaled) smg_log("[rsx] internal size not changed: no display buffers of their own could be made\n");
+    if (iw >= 0 && gScaled) {
         const uint32_t nw = pitch_safe_w(iw ? kInternal[iw][0] : gOutW), nh = iw ? kInternal[iw][1] : gOutH;
         if (nw != gFrameW || nh != gFrameH) {
             /* The old frame freed first (the RSX has finished with it: drain_rsx), so a 1080p frame fits where the
@@ -1026,7 +1032,11 @@ int render_rsx_init(uint32_t* width, uint32_t* height) {
     gOutW = res.width, gOutH = res.height;
     W = pitch_safe_w(gIntIdx ? kInternal[gIntIdx][0] : res.width);
     H = gIntIdx ? kInternal[gIntIdx][1] : res.height;
-    gScaled = 1; /* always: internal and output buffers apart, so either can change while the game runs */
+    /* The internal frame is shown as it is when it has the output's size (720p in and out, the default): drawing a
+       scaled copy into separate display buffers stopped reaching the screen after any system drawing (a "battery
+       low" notification at the start: the title stayed on its first frame, 2026-11-28), and it cost a full-screen
+       pass a frame. A live resolution change makes the display buffers then (rsx_resize). */
+    gScaled = W != gOutW || H != gOutH;
     gFrameW = W, gFrameH = H;
     gcmSetFlipMode(GCM_FLIP_VSYNC);
     for (int i = 0; i < 2; i++) {
@@ -1097,12 +1107,241 @@ static volatile int gWantVsync = 1;
 static int gVsync = 1;
 void render_rsx_set_vsync(int on) { gWantVsync = on != 0; }
 
+/* ---- the game's movies (movie.c decodes them): four slots of Y, U and V planes, A8R8G8B8 linear (the movie material
+   reads .r), made and freed here by the render thread at a frame's start, filled by movie.c's decoder thread ---------- */
+#define MOVIE_SLOTS 4
+static struct {
+    volatile uint32_t wantW, wantH;   /* asked by the decoder */
+    volatile int state;               /* 0 none, 1 made, -1 failed */
+    volatile int release;
+    uint32_t w, h, pitch[3];
+    uint8_t* mem[MOVIE_SLOTS][3];
+    uint32_t offset[MOVIE_SLOTS][3];
+    volatile int32_t tag[MOVIE_SLOTS]; /* the frame a slot holds, -1 none */
+    volatile uint32_t lastShown[MOVIE_SLOTS];
+    volatile int32_t wanted;
+    int shown;                         /* the slot drawn now, -1 black */
+    uint32_t chosenAt;
+    uint8_t* black[3];                 /* a black picture for before the first frame */
+    uint32_t blackOffset[3];
+} gMovie = {.shown = -1};
+static GpuTexture gMovieTex[3];
+static RTexture gMovieRT[3];
+int render_rsx_movie_planes(uint32_t w, uint32_t h) {
+    if (gMovie.release) return 0; /* the last movie's planes are still being let go */
+    if (gMovie.state == 1 && (gMovie.w != w || gMovie.h != h)) { gMovie.release = 1; return 0; }
+    if (gMovie.state == 0) gMovie.wantW = w, gMovie.wantH = h;
+    return gMovie.state;
+}
+void* render_rsx_movie_plane_mem(int slot, int plane, uint32_t* pitch) {
+    if (gMovie.state != 1 || slot < 0 || slot >= MOVIE_SLOTS || plane < 0 || plane > 2) return NULL;
+    *pitch = gMovie.pitch[plane];
+    return gMovie.mem[slot][plane];
+}
+void render_rsx_movie_slot_ready(int slot, int32_t frame) { if (slot >= 0 && slot < MOVIE_SLOTS) gMovie.tag[slot] = frame; }
+int render_rsx_movie_slot_free(int slot) {
+    return slot >= 0 && slot < MOVIE_SLOTS && gMovie.shown != slot && gFrames - gMovie.lastShown[slot] > 3;
+}
+void render_rsx_movie_want(int32_t frame) { gMovie.wanted = frame; }
+void render_rsx_movie_release(void) { gMovie.release = 1; }
+
+static void movie_service(void) { /* a frame's start, the render thread */
+    if (gMovie.release) {
+        for (int s = 0; s < MOVIE_SLOTS; s++)
+            for (int p = 0; p < 3; p++)
+                if (gMovie.mem[s][p]) queue_free(gMovie.mem[s][p]), gMovie.mem[s][p] = NULL;
+        for (int p = 0; p < 3; p++)
+            if (gMovie.black[p]) queue_free(gMovie.black[p]), gMovie.black[p] = NULL;
+        gMovie.state = 0, gMovie.shown = -1, gMovie.wantW = gMovie.wantH = 0, gMovie.wanted = -1;
+        __sync_synchronize();
+        gMovie.release = 0;
+        smg_log("[movie] pictures freed\n");
+        return;
+    }
+    if (gMovie.state != 0 || !gMovie.wantW || !gMovie.wantH) return;
+    const uint32_t w = gMovie.wantW, h = gMovie.wantH;
+    int ok = 1;
+    for (int p = 0; p < 3; p++) {
+        const uint32_t pw = p ? w / 2 : w, ph = p ? h / 2 : h, pitch = (pw * 4 + 63) & ~63u;
+        gMovie.pitch[p] = pitch;
+        for (int s = 0; s <= MOVIE_SLOTS && ok; s++) {
+            uint8_t* m = (uint8_t*)rsxMemalign(128, pitch * ph);
+            uint32_t off = 0;
+            if (!m || rsxAddressToOffset(m, &off)) { if (m) rsxFree(m); ok = 0; break; }
+            memset(m, p ? 0x80 : 0x00, pitch * ph); /* black: Y 0, U and V 128 */
+            if (s == MOVIE_SLOTS) gMovie.black[p] = m, gMovie.blackOffset[p] = off;
+            else gMovie.mem[s][p] = m, gMovie.offset[s][p] = off;
+        }
+    }
+    if (!ok) {
+        for (int s = 0; s < MOVIE_SLOTS; s++)
+            for (int p = 0; p < 3; p++)
+                if (gMovie.mem[s][p]) rsxFree(gMovie.mem[s][p]), gMovie.mem[s][p] = NULL;
+        for (int p = 0; p < 3; p++)
+            if (gMovie.black[p]) rsxFree(gMovie.black[p]), gMovie.black[p] = NULL;
+        gMovie.state = -1;
+        smg_log("[movie] %ux%u pictures: no RSX memory\n", w, h);
+        return;
+    }
+    gMovie.w = w, gMovie.h = h, gMovie.shown = -1, gMovie.chosenAt = 0;
+    for (int s = 0; s < MOVIE_SLOTS; s++) gMovie.tag[s] = -1, gMovie.lastShown[s] = 0;
+    __sync_synchronize();
+    gMovie.state = 1;
+    smg_log("[movie] %ux%u pictures: %u KB of RSX memory\n", w, h,
+            (unsigned)((MOVIE_SLOTS + 1) * (gMovie.pitch[0] * h + 2 * gMovie.pitch[1] * (h / 2)) >> 10));
+}
+
+/* render_core.c: the movie quad's plane `plane` (NEBULA_TEXTURE_MOVIE_Y + plane), the newest decoded frame at or
+   before the one the game shows */
+RTexture* render_movie_plane(uint32_t plane) {
+    if (plane > 2 || gMovie.state != 1) return NULL;
+    if (gMovie.chosenAt != gFrames) {
+        gMovie.chosenAt = gFrames;
+        const int32_t want = gMovie.wanted;
+        int best = gMovie.shown;
+        for (int s = 0; s < MOVIE_SLOTS; s++) {
+            const int32_t t = gMovie.tag[s];
+            if (t < 0 || t > want) continue;
+            if (best < 0 || gMovie.tag[best] > want || t > gMovie.tag[best]) best = s;
+        }
+        gMovie.shown = best;
+        if (best >= 0) gMovie.lastShown[best] = gFrames;
+    }
+    const int s = gMovie.shown;
+    const uint32_t pw = plane ? gMovie.w / 2 : gMovie.w, ph = plane ? gMovie.h / 2 : gMovie.h;
+    GpuTexture* g = &gMovieTex[plane];
+    memset(&g->image, 0, sizeof(g->image));
+    g->image.format = GCM_TEXTURE_FORMAT_A8R8G8B8 | GCM_TEXTURE_FORMAT_LIN;
+    g->image.mipmap = 1;
+    g->image.dimension = GCM_TEXTURE_DIMS_2D;
+    g->image.location = GCM_LOCATION_RSX;
+    g->image.depth = 1;
+    g->image.width = (u16)pw, g->image.height = (u16)ph, g->image.pitch = gMovie.pitch[plane];
+    g->image.offset = s >= 0 ? gMovie.offset[s][plane] : gMovie.blackOffset[plane];
+    g->image.remap = (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_B_SHIFT) |
+                     (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_G_SHIFT) |
+                     (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_R_SHIFT) |
+                     (GCM_TEXTURE_REMAP_TYPE_REMAP << GCM_TEXTURE_REMAP_TYPE_A_SHIFT) |
+                     (GCM_TEXTURE_REMAP_COLOR_B << GCM_TEXTURE_REMAP_COLOR_B_SHIFT) |
+                     (GCM_TEXTURE_REMAP_COLOR_G << GCM_TEXTURE_REMAP_COLOR_G_SHIFT) |
+                     (GCM_TEXTURE_REMAP_COLOR_R << GCM_TEXTURE_REMAP_COLOR_R_SHIFT) |
+                     (GCM_TEXTURE_REMAP_COLOR_A << GCM_TEXTURE_REMAP_COLOR_A_SHIFT);
+    RTexture* t = &gMovieRT[plane];
+    t->width = pw, t->height = ph, t->backend = g;
+    return t;
+}
+
+/* ---- the XMB over the picture (PS button) -------------------------------------------------------------------------
+   Seen 2026-11-28: on the setup screen, frames went on drawing (145 in 4.8 s under the XMB) but once the XMB closed the
+   screen stayed black. [xmb-rsx] lines read one pixel of the drawn frame and of the shown buffer around it, to tell a
+   drawing that went wrong from a display that did. gXmbReset (the setup screen sets it; the game leaves it off until
+   proven on hardware): once the XMB closes, set the display buffers, flip mode and tiles again and forget every cached
+   RSX state, as if the XMB had changed them all. */
+int host_xmb_open(void); /* host.c */
+uint32_t host_xmb_events(void); /* host.c: system draw events so far */
+int gXmbReset;
+static void xmb_probe(const char* when, uint32_t n) {
+    char g[160];
+    render_rsx_gpu_state(g, sizeof(g));
+    const uint32_t i = gCurrent; /* drawn by frame gFrames - 1, which is done */
+    const uint32_t c = gColorBuf[i] ? gColorBuf[i][(gFrameH / 2) * gFrameW + 20] : 0;
+    const uint32_t d = gDispBuf[i] ? gDispBuf[i][(gOutH / 2) * gOutW + 20] : 0;
+    smg_log("[xmb-rsx] %s %u: frame %u, label %u, drawn px %08x, shown-buffer px %08x (want ~ 1a1340), tiled %d, %s\n", when,
+            n, gFrames, gFrameLabel ? *gFrameLabel : 0, c, d, gTiled, g);
+}
+static void xmb_default_states(void);
+static void xmb_restore(void) {
+    wait_frame_done(gFrames); /* nothing in flight while tiles and display buffers are set again */
+    int ok = 1;
+    for (int i = 0; i < 2; i++) ok &= gcmSetDisplayBuffer(i, gDispOffset[i], gOutW * 4, gOutW, gOutH) == 0;
+    gcmSetFlipMode(gVsync ? GCM_FLIP_VSYNC : GCM_FLIP_HSYNC);
+    const uint32_t w = W, h = H;
+    W = gFrameW, H = gFrameH;
+    tile_frame();
+    W = w, H = h;
+    xmb_default_states();
+    rsxInvalidateTextureCache(ctx, GCM_INVALIDATE_TEXTURE);
+    smg_log("[xmb-rsx] after the XMB: display buffers %s, flip mode, tiles, default states and caches set again\n", ok ? "ok" : "REFUSED");
+}
+/* Every RSX state this renderer never sets (it relies on the defaults), set to them: the system's XMB draws with the same
+   RSX and may leave any of them changed. The probes showed our display draws stop landing (the shown buffer kept the
+   XMB's black dimming layer, alpha d2 -> a3 -> 10) while the cleared frame stayed right. */
+static void xmb_default_states(void) {
+    rsxSetRenderEnable(ctx, GCM_TRUE, 0); /* no conditional rendering */
+    rsxSetAntialiasingControl(ctx, GCM_FALSE, GCM_FALSE, GCM_FALSE, 0xFFFF);
+    rsxSetAlphaTestEnable(ctx, GCM_FALSE);
+    rsxSetBlendEnableMrt(ctx, GCM_FALSE, GCM_FALSE, GCM_FALSE);
+    rsxSetColorMaskMrt(ctx, 0);
+    rsxSetLogicOpEnable(ctx, GCM_FALSE);
+    rsxSetDitherEnable(ctx, GCM_TRUE);
+    rsxSetFrontPolygonMode(ctx, GCM_POLYGON_MODE_FILL);
+    rsxSetBackPolygonMode(ctx, GCM_POLYGON_MODE_FILL);
+    rsxSetShadeModel(ctx, GCM_SHADE_MODEL_SMOOTH);
+    rsxSetPolygonOffsetFillEnable(ctx, GCM_FALSE);
+    rsxSetPolygonOffsetLineEnable(ctx, GCM_FALSE);
+    rsxSetPolygonSmoothEnable(ctx, GCM_FALSE);
+    rsxSetDepthBoundsTestEnable(ctx, GCM_FALSE);
+    rsxSetUserClipPlaneControl(ctx, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE,
+                               GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE, GCM_USER_CLIP_PLANE_DISABLE);
+    rsxSetFrequencyDividerOperation(ctx, 0);
+    rsxSetPointSpriteControl(ctx, GCM_FALSE, 0, 0);
+    rsxSetFragmentProgramGammaEnable(ctx, GCM_FALSE);
+    rsxSetZCullEnable(ctx, GCM_FALSE, GCM_FALSE);
+    rsxSetSCullControl(ctx, GCM_SCULL_SFUNC_ALWAYS, 0, 0xFF);
+    rsxSetTwoSideLightEnable(ctx, GCM_FALSE);
+    rsxSetRestartIndexEnable(ctx, GCM_FALSE);
+    rsxSetZPixelCountEnable(ctx, GCM_FALSE);
+    rsxSetBlendColor(ctx, 0, 0);
+    rsxSetCylindricalWrap(ctx, 0);
+    for (int i = 0; i < 16; i++) rsxTextureControl(ctx, (u8)i, GCM_FALSE, 0, 12 << 8, GCM_TEXTURE_MAX_ANISO_1);
+    for (int i = 0; i < 4; i++) rsxVertexTextureControl(ctx, (u8)i, GCM_FALSE, 0, 12 << 8);
+    /* vertex inputs the system's drawing may have left switched on: all off (size 0), ours are bound again */
+    for (int i = 0; i < 16; i++) rsxBindVertexArrayAttrib(ctx, (u8)i, 0, 0, 0, 0, GCM_VERTEX_DATA_TYPE_F32, GCM_LOCATION_RSX);
+    invalidate_draw_cache(); /* the units bound before are off now: bind them again */
+    memset(gConstValid, 0, sizeof(gConstValid));
+    gVpLoaded = NULL;
+}
+static void xmb_watch(void) {
+    static int sOpen;
+    static uint32_t sClosedAt, sOpenedAt;
+    const int open = host_xmb_open();
+    if (open && !sOpen) sOpenedAt = gFrames, xmb_probe("XMB opening", 0);
+    if (open && sOpenedAt && (gFrames - sOpenedAt == 30 || gFrames - sOpenedAt == 120)) xmb_probe("under the XMB +", gFrames - sOpenedAt);
+    if (!open && sOpen) {
+        xmb_probe("XMB closed, before reset", 0);
+        if (gXmbReset) xmb_restore();
+        sClosedAt = gFrames;
+    }
+    if (sClosedAt) {
+        const uint32_t k = gFrames - sClosedAt;
+        if (k == 3 || k == 30 || k == 120) xmb_probe("after the XMB +", k);
+    }
+    sOpen = open;
+    /* Any system drawing (the XMB, a notification such as "the controller's battery is low", the save utility) uses
+       the RSX and leaves its states: the game's picture then stopped reaching the screen until another scene (the
+       title stayed black, 2026-11-28; a notification sends only DRAW_END, so an open/close pair is not waited for).
+       After each such event, and while it is open: display buffers, tiles and every state set again, for 2 seconds. */
+    {
+        static uint32_t sEvents, sUntil;
+        const uint32_t events = host_xmb_events();
+        if (events != sEvents) {
+            sEvents = events;
+            xmb_restore();
+            sUntil = gFrames + 120;
+            smg_log("[xmb-rsx] the system drew (event %u): states set again for 2 s\n", events);
+        }
+        if (open || gXmbReset || (int32_t)(sUntil - gFrames) > 0) xmb_default_states();
+    }
+}
+
 static void rsx_frame_begin(void) {
     gSpikeFrameStart = smg_now_ns();
     if (gMeshUnlimitedFrames > 0) gMeshUnlimitedFrames--;
     gSpikeTexNs = gSpikeMeshNs = 0, gSpikeTexCount = gSpikeMeshCount = gSpikeTexBig = 0;
     flush_cpu_batch();
     wait_for_flip(); /* the frame before last is done: its vertex region and freed textures are free again */
+    xmb_watch();
+    movie_service();
     if (gVsync != gWantVsync) gVsync = gWantVsync, gcmSetFlipMode(gVsync ? GCM_FLIP_VSYNC : GCM_FLIP_HSYNC);
     capture_step();
     poll_probes();
@@ -1436,6 +1675,39 @@ static void bind_fragment(const rsxFragmentProgram *fp,uint32_t offset) {
 #define SMG_FRAGMENT_CODE_CHANGED() (gFragmentBound=NULL)
 
 int gWaterWposOff; /* debug: the water materials read the screen copy through the game's projection again */
+/* The screen-copy choice (hlsl_to_cg.py screen_pick): scrmaps[row] flags which of the draw's textures (4 a row) are
+   copies of the frame, so their projected reads take the pixel's screen place; scrxf turns WPOS into the copy's
+   texture coordinates. Written by both program paths (cached_fragment and load_program_blob): a constant either left
+   unwritten keeps what cgcomp put in (2026-11-28: skies read by the screen place when they were no copy). */
+static void screen_copy_values(int row, const RDraw* d, float out[4]) {
+    if (row < 0) {
+        out[0] = 1.0f / (float)W;
+        out[1] = gRefractMode == 1 ? 1.0f / (float)H : -1.0f / (float)H;
+        out[2] = gRefractMode == 1 ? 0.0f : 1.0f, out[3] = 0.0f;
+        return;
+    }
+    for (uint32_t j = 0; j < 4; j++) {
+        const uint32_t k = 4u * (uint32_t)row + j;
+        const RTexture* tex = k < d->map_count ? d->maps[k].texture : NULL;
+        out[j] = gRefractMode != 2 && tex && tex->screen_copy ? 1.0f : 0.0f;
+    }
+}
+/* each program that reads a screen copy, once: by the screen place (it has scrmaps) or not (the next one to look at) */
+static void screen_copy_note(const RDraw* d, int picks) {
+    int copyMap = -1;
+    for (uint32_t k = 0; k < d->map_count; k++)
+        if (d->maps[k].texture && d->maps[k].texture->screen_copy) { copyMap = (int)k; break; }
+    if (copyMap < 0) return;
+    if (picks && gRefractMode != 2) gScreenPicks++;
+    static uint64_t sSeen[64];
+    static uint32_t sSeenCount;
+    for (uint32_t k = 0; k < sSeenCount; k++)
+        if (sSeen[k] == d->pixel_program) return;
+    if (sSeenCount == 64) return;
+    sSeen[sSeenCount++] = d->pixel_program;
+    smg_log("[screen-copy] p%016llx reads a screen copy (map %d of %u): %s\n", (unsigned long long)d->pixel_program, copyMap, d->map_count,
+            picks ? "by the screen place" : "NOT by the screen place (its own coordinates)");
+}
 #include "fp_cache.h"
 
 /* The draw's copy of a program (`fp`, `size` bytes as cgcomp wrote it) in this frame's ring, constants written in
@@ -1466,6 +1738,14 @@ static int load_program_blob(const rsxFragmentProgram* fp, uint32_t size, const 
             static float s[4];
             s[0] = 1.0f / (float)W, s[1] = 1.0f / (float)H, s[2] = gWaterWposOff ? 0.0f : 1.0f, s[3] = 0.0f;
             v = s;
+        } else if (strncmp(name, "scrmaps[", 8) == 0) {
+            static float sv[4];
+            screen_copy_values(atoi(name + 8), d, sv);
+            v = sv;
+        } else if (strcmp(name, "scrxf") == 0) {
+            static float sv[4];
+            screen_copy_values(-1, d, sv);
+            v = sv;
         } else if (strcmp(name, "sheet") == 0) {
             static float s[4];
             const RTexture* tex = d->map_count ? d->maps[0].texture : NULL;
@@ -1476,6 +1756,12 @@ static int load_program_blob(const rsxFragmentProgram* fp, uint32_t size, const 
         }
         const uint32_t* table = (const uint32_t*)((const uint8_t*)fp + consts[c].index);
         patch_value(code, table + 1, table[0], v);
+    }
+    {
+        int picks = 0;
+        for (uint32_t c = 0; c < fp->num_const; c++)
+            if (consts[c].index != 0xffffffffu && !strncmp((const char*)fp + consts[c].name_off, "scrmaps[", 8)) picks = 1;
+        screen_copy_note(d, picks);
     }
     uint32_t offset;
     if (rsxAddressToOffset(code, &offset)) return 0;
@@ -1506,6 +1792,11 @@ static int load_program(const ProgramEntry* e, const RDraw* d) {
         else if(gRefractMode==1){code=smg_water_back_screen_flip;size=sizeof(smg_water_back_screen_flip);}
         else {code=smg_water_back_exact;size=sizeof(smg_water_back_exact);}
         which=2;break;
+    case 0xfca1149b55822346ull: /* Peach's castle lake's bottom: the same screen-copy read as the refraction above */
+        if(gRefractMode==0||gRefractMode>=3){code=smg_lake_screen;size=sizeof(smg_lake_screen);}
+        else if(gRefractMode==1){code=smg_lake_screen_flip;size=sizeof(smg_lake_screen_flip);}
+        if(code)which=2;
+        break;
     case 0x99265d76e8ece1efull:code=smg_glare_line_exact;size=sizeof(smg_glare_line_exact);which=3;break;
     case 0xd21bc1528a941fb6ull:code=smg_sun_material;size=sizeof(smg_sun_material);which=4;break;
     }
@@ -1559,7 +1850,22 @@ static int written_vp_colour(uint64_t vertex_program) {
     return 1;
 }
 static uint32_t gWrittenGpuDraws, gWrittenGpuVertices;
+#include "projective_vps.h"
+/* Debug "Projected texgen": 0 the CPU transforms the vertex programs with a projected texgen (the default: on the RSX
+   their projected coordinates came out wrong, 2026-11-28), 1 the RSX does (as before). */
+int gProjOnRsx = 1; /* RSX by default again: the title matrix (2026-11-28) showed the CPU route loses the planet */
+static uint32_t gProjCpuDraws;
+static int projective_vp(uint64_t id) {
+    uint32_t lo = 0, hi = sizeof(kProjectiveVps) / sizeof(kProjectiveVps[0]);
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2;
+        if (kProjectiveVps[mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < sizeof(kProjectiveVps) / sizeof(kProjectiveVps[0]) && kProjectiveVps[lo] == id;
+}
 static int rsx_gpu_ready(uint64_t vertex_program, uint64_t pixel_program) {
+    if (!gProjOnRsx && projective_vp(vertex_program)) { gProjCpuDraws++; return 0; }
     static const uint8_t kBasicReads[24] = {1, 8, 3, 0, 0xFF}; /* the basic program: colour, coordinate 0 */
     const uint64_t flatId = NEBULA_PROGRAM_SITE | (uint64_t)NEBULA_SHADER_FLAT_COLOR << 1;
     if (vertex_program == flatId && pixel_program == 0 && gDebugMode == 0) return 1;
@@ -1974,8 +2280,48 @@ static void save_bmp(const uint32_t* px, const char* name) {
     smg_log("[rsx] saved %s\n", path);
 }
 
+/* The test matrix (2026-11-28: the hardware answers instead of guesses): every combination of the suspect switches,
+   held for a few frames each, the shown picture saved as USRDIR/smg_<tag>_<combo>.bmp, combo = m<mipmaps 1 on/0 off>
+   p<projected texgen 1 CPU/0 RSX> w<world rows 1 new/0 old>. Started at the title screen, 600 frames into each stage
+   and by L3; the switches come back as they were. */
+extern int gProjOnRsx;
+static int gWorldRowsOff; /* the world rows are gone again (2026-11-28): the matrix keeps its slot */
+static int gMatrixStep = -1, gMatrixWait, gMatrixSaved[3];
+static char gMatrixTag[24];
+static void matrix_apply(int combo) {
+    gNoMips = !(combo & 4), gProjOnRsx = !(combo & 2), gWorldRowsOff = !(combo & 1);
+    invalidate_draw_cache();
+}
+void render_rsx_capture_matrix(const char* tag) {
+    if (gMatrixStep >= 0) return;
+    snprintf(gMatrixTag, sizeof(gMatrixTag), "%s", tag && tag[0] ? tag : "x");
+    for (char* c = gMatrixTag; *c; c++) if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9'))) *c = '_';
+    gMatrixSaved[0] = gNoMips, gMatrixSaved[1] = gProjOnRsx, gMatrixSaved[2] = gWorldRowsOff;
+    gMatrixStep = 0, gMatrixWait = 8;
+    matrix_apply(7);
+    smg_log("[matrix] %s: capturing 8 switch combinations\n", gMatrixTag);
+}
+static void matrix_step(void) {
+    if (gMatrixStep < 0) return;
+    if (gMatrixWait > 0) { gMatrixWait--; return; }
+    const int combo = 7 - gMatrixStep;
+    char name[64];
+    snprintf(name, sizeof(name), "smg_%s_m%dp%dw%d", gMatrixTag, (combo >> 2) & 1, (combo >> 1) & 1, combo & 1);
+    wait_frame_done(gFrames), save_bmp(gColorBuf[gCurrent ^ 1], name);
+    if (++gMatrixStep == 8) {
+        gNoMips = gMatrixSaved[0], gProjOnRsx = gMatrixSaved[1], gWorldRowsOff = gMatrixSaved[2];
+        invalidate_draw_cache();
+        gMatrixStep = -1;
+        smg_log("[matrix] %s: done\n", gMatrixTag);
+        return;
+    }
+    matrix_apply(7 - gMatrixStep);
+    gMatrixWait = 8;
+}
+
 /* At a frame's start (the last frame shown): the capture's next step. */
 static void capture_step(void) {
+    matrix_step();
     if (gDbg.screenshot) {
         static uint32_t shots;
         char name[32];
@@ -2825,23 +3171,59 @@ static RTexture* font_atlas(void) {
 /* A small UI for screens of the host's own (the first start's setup screen): rectangles with a top-to-bottom gradient
    and text, placed on a 1280x720 canvas scaled to the frame, collected during a frame (render_ui_*) and drawn when it is
    shown, in place of the debug overlay. */
-typedef struct UiPrim { int text; float x0, y0, x1, y1, size; uint32_t c0, c1; int align; char s[96]; } UiPrim;
-static UiPrim gUi[160];
+typedef struct UiPrim {
+    int text, image;
+    float x0, y0, x1, y1, size, s0, t0, s1, t1;
+    uint32_t c0, c1, c2, c3;
+    int align;
+    RTexture* tex;
+    char s[96];
+} UiPrim;
+#define UI_MAX 3072
+static UiPrim gUi[UI_MAX];
 static int gUiCount;
 void render_ui_rect(float x0, float y0, float x1, float y1, uint32_t top, uint32_t bottom) {
-    if (gUiCount == 160) return;
+    if (gUiCount == UI_MAX) return;
     UiPrim* u = &gUi[gUiCount++];
     memset(u, 0, sizeof(*u));
     u->x0 = x0, u->y0 = y0, u->x1 = x1, u->y1 = y1, u->c0 = top, u->c1 = bottom;
 }
 /* `size`: a glyph's height in canvas pixels (the font is 8 x 16); align 0 left of x, 1 centred on x, 2 right of x. */
 void render_ui_text(float x, float y, float size, uint32_t rgba, int align, const char* s) {
-    if (gUiCount == 160) return;
+    if (gUiCount == UI_MAX) return;
     UiPrim* u = &gUi[gUiCount++];
     memset(u, 0, sizeof(*u));
     u->text = 1, u->x0 = x, u->y0 = y, u->size = size, u->c0 = rgba, u->align = align;
     snprintf(u->s, sizeof(u->s), "%s", s);
 }
+/* The setup screen's own pictures (setup_ui.c): a quad in the OUTPUT's pixels (not the 1280x720 canvas), `tex` (NULL:
+   colour only) from s0,t0 to s1,t1, a colour per corner (top-left, top-right, bottom-left, bottom-right; RGBA). */
+void render_ui_image(RTexture* tex, float x0, float y0, float x1, float y1, float s0, float t0, float s1, float t1,
+                     uint32_t tl, uint32_t tr, uint32_t bl, uint32_t br) {
+    if (gUiCount == UI_MAX) return;
+    UiPrim* u = &gUi[gUiCount++];
+    memset(u, 0, sizeof(*u));
+    u->image = 1, u->tex = tex, u->x0 = x0, u->y0 = y0, u->x1 = x1, u->y1 = y1, u->s0 = s0, u->t0 = t0, u->s1 = s1, u->t1 = t1;
+    u->c0 = tl, u->c1 = tr, u->c2 = bl, u->c3 = br;
+}
+/* The output the UI is drawn on: its pixels and whether the TV is 4:3 (only SD modes can be; HD is always 16:9). */
+void render_ui_output(uint32_t* w, uint32_t* h, int* is43) {
+    *w = gOutW, *h = gOutH;
+    *is43 = gOutH <= 576 && gAspect == VIDEO_ASPECT_4_3;
+}
+/* Textures of the setup screen's own: up to the RSX now (the rgba is freed), and dropped when the screen ends. */
+int render_ui_upload(RTexture* t) { rsx_texture_made(t); return t->backend != NULL; }
+void render_ui_drop(RTexture* t) { rsx_texture_dropped(t); }
+/* The output mode for now only (0 480, 1 720, 2 1080), not saved: the setup screen shows itself at 1080p and gives the
+   saved mode (720p unless changed in the settings) back before the game. Applied at the next frame's start. */
+int render_rsx_output_now(int index) {
+    static const uint8_t kModes3[3] = {VIDEO_RESOLUTION_480, VIDEO_RESOLUTION_720, VIDEO_RESOLUTION_1080};
+    if (index < 0 || index > 2) return 0;
+    if (videoGetResolutionAvailability(VIDEO_PRIMARY, kModes3[index], VIDEO_ASPECT_AUTO, 0) != 1) return 0;
+    gOutWanted = index;
+    return 1;
+}
+int render_rsx_output_index(void) { return gOutIdx; }
 static void rgba_f(uint32_t c, float* f) { f[0] = (c >> 24) / 255.0f, f[1] = (c >> 16 & 255) / 255.0f, f[2] = (c >> 8 & 255) / 255.0f, f[3] = (c & 255) / 255.0f; }
 static void ui_draw(void) {
     if (!gUiCount) return;
@@ -2850,6 +3232,7 @@ static void ui_draw(void) {
     static uint32_t cap;
     uint32_t need = 0;
     for (int i = 0; i < gUiCount; i++) need += gUi[i].text ? 6u * (uint32_t)strlen(gUi[i].s) : 6u;
+    need += 6;
     if (need > cap) cap = need, v = (RVertex*)realloc(v, sizeof(RVertex) * cap);
     if (!v) { gUiCount = 0; return; }
     const float sx = (float)W / 1280.0f, sy = (float)H / 720.0f;
@@ -2861,14 +3244,26 @@ static void ui_draw(void) {
     d.site_pixel = 0xFF;
     const int mode = gDebugMode;
     gDebugMode = 1, gTestDraw = 1;
-    /* in order, each run of rectangles or of text one draw, so later ones lie over earlier ones */
+    /* in order, each run of rectangles, of text or of pictures with one texture one draw, so later ones lie over earlier ones */
     for (int i = 0; i < gUiCount;) {
-        const int text = gUi[i].text;
+        const int text = gUi[i].text, image = gUi[i].image;
+        RTexture* tex = gUi[i].tex;
         uint32_t count = 0;
-        for (; i < gUiCount && gUi[i].text == text; i++) {
+        for (; i < gUiCount && gUi[i].text == text && gUi[i].image == image && gUi[i].tex == tex; i++) {
             const UiPrim* u = &gUi[i];
             float a[4], b[4];
             rgba_f(u->c0, a), rgba_f(u->c1, b);
+            if (image) {
+                float c[4], e[4];
+                rgba_f(u->c2, c), rgba_f(u->c3, e);
+                quad(v + count, u->x0, u->y0, u->x1, u->y1, u->s0, u->t0, u->s1, u->t1, a);
+                /* quad's corners: 0 tl, 1 tr, 2 br, 3 tl, 4 br, 5 bl */
+                memcpy(v[count + 1].v.color, b, sizeof(b));
+                memcpy(v[count + 2].v.color, e, sizeof(e)), memcpy(v[count + 4].v.color, e, sizeof(e));
+                memcpy(v[count + 5].v.color, c, sizeof(c));
+                count += 6;
+                continue;
+            }
             if (!text) {
                 quad(v + count, u->x0 * sx, u->y0 * sy, u->x1 * sx, u->y1 * sy, 0, 0, 1, 1, a);
                 /* the bottom corners (the quad's 3rd, 5th and 6th vertices) take the bottom colour */
@@ -2886,9 +3281,11 @@ static void ui_draw(void) {
                 count += 6;
             }
         }
-        if (!count || (text && !atlas)) continue;
-        d.vertices = v, d.vertex_count = count, d.map_count = text ? 1 : 0;
+        if (!count || (text && !atlas) || (image && tex && !tex->backend)) continue;
+        memset(&d.maps[0], 0, sizeof(d.maps[0]));
+        d.vertices = v, d.vertex_count = count, d.map_count = text || (image && tex) ? 1 : 0;
         if (text) d.maps[0].texture = atlas, d.maps[0].linear = 1;
+        if (image && tex) d.maps[0].texture = tex, d.maps[0].linear = 1, d.maps[0].min_linear = 1;
         rsx_draw(&d);
     }
     gTestDraw = 0, gDebugMode = mode;
@@ -3121,6 +3518,8 @@ void render_rsx_stats(char* out, unsigned size) {
             gVertexBindSent, gVertexBindSkipped);
     gArenaHits = gArenaMisses = 0;
     smg_log("[material-fix] waterfall %u river %u refraction %u glare-mask %u sun %u draws\n",gMaterialFixDraws[0],gMaterialFixDraws[1],gMaterialFixDraws[2],gMaterialFixDraws[3],gMaterialFixDraws[4]);
+    smg_log("[screen-copy] %u draws read a screen copy by the pixel's screen place\n",gScreenPicks);gScreenPicks=0;
+    smg_log("[projected] %u draws of projected-texgen vertex programs sent to the CPU (debug \"Projected texgen\")\n",gProjCpuDraws);gProjCpuDraws=0;
     memset(gMaterialFixDraws,0,sizeof(gMaterialFixDraws));
     smg_log("[authored-mips] %u original image levels uploaded since report\n",gAuthoredMipLevels);gAuthoredMipLevels=0;
     smg_log("[particles] %u simple fast draws, %u full draws since report\n",gParticleFast,gParticleFull);
@@ -3285,6 +3684,22 @@ static void rsx_copy_frame(RTexture* target, uint32_t w, uint32_t h) {
     gTestDraw = 0;
     gDebugMode = mode;
     rsx_target_end();
+    /* [copy] what the screen copies hold (the lake's bottom samples one): the target, and some of its texels as the
+       copy of two frames ago left them (the RSX has finished those) */
+    {
+        static uint32_t sLast;
+        const GpuTexture* g = (const GpuTexture*)target->backend;
+        if (g && g->pixels && gFrames - sLast >= 600) {
+            sLast = gFrames;
+            const uint32_t pw = g->image.pitch ? g->image.pitch / 4 : g->image.width;
+            const volatile uint32_t* px = (const volatile uint32_t*)g->pixels;
+            smg_log("[copy] frame %u: %ux%u (asked %ux%u, frame %ux%u), pitch %u, remap 0x%x, channels %u; texels (1/4,1/4) %08x "
+                    "(1/2,1/2) %08x (3/4,3/4) %08x (1/2,7/8) %08x\n", gFrames, g->image.width, g->image.height, w, h, gFrameW, gFrameH,
+                    g->image.pitch, (unsigned)g->image.remap, target->channels, px[(g->image.height / 4) * pw + g->image.width / 4],
+                    px[(g->image.height / 2) * pw + g->image.width / 2], px[(g->image.height * 3 / 4) * pw + g->image.width * 3 / 4],
+                    px[(g->image.height * 7 / 8) * pw + g->image.width / 2]);
+        }
+    }
 }
 
 static const RBackend kRsx = {NULL, rsx_frame_begin, rsx_clear, rsx_draw, rsx_texture_made, rsx_show, rsx_texture_dropped, 1, rsx_gpu_ready,

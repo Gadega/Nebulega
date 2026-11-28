@@ -20,6 +20,10 @@ extern "C" const NebulaHostServices* nebula_host(void);
 namespace {
     // The open movie's path in the game's data, for the host's replacement videos (one movie plays at a time).
     MR::GrowBuffer< char > sMovieName;
+#if defined(NEBULA_PS3)
+    // One frame's sound record, read from the store (MovieStream::feedSound).
+    MR::GrowBuffer< u8 > sSoundRecord;
+#endif
 
     void movieFrame(const char* pName, s32 frame, f32 frameRate, const void* pData, u64 size, u32 width, u32 height) {
         const NebulaHostServices* const host = nebula_host();
@@ -54,12 +58,21 @@ bool MovieStream::open(const char* pName) {
     char* const pMovieName = sMovieName.room(nameLength);
     memcpy(pMovieName, pName, nameLength);
 
+#if defined(NEBULA_PS3)
+    // The PS3 has no room for a whole movie (the prologue's is 256 MB, the console 213 MB): the header and each frame's
+    // sound are read as they are needed, and the host reads and decodes the pictures from the store itself.
+    mData = nullptr;
+    if (GameAssets::read(&mFile, &mHeader, sizeof(mHeader), 0) != static_cast< s32 >(sizeof(mHeader))) {
+        NEBULA_PANIC("%s cannot be loaded", pMovieName);
+    }
+#else
     mData = static_cast< const u8* >(GameAssets::map(mFile.mEntry));
     if (mData == nullptr) {
         NEBULA_PANIC("%s cannot be loaded", pMovieName);
     }
 
     memcpy(&mHeader, mData, sizeof(mHeader));
+#endif
     if (!MR::isEqualStringPrefix(mHeader.mMagic, "NMOV")) {
         NEBULA_PANIC("%s: a movie not cooked (the importer rewrites THP files)", pMovieName);
     }
@@ -155,12 +168,28 @@ void MovieStream::feedSound(s32 track) {
         }
 
         MovieFrameHeader frame[1];
+#if defined(NEBULA_PS3)
+        // This frame's header and the track's sound record, read from the store (no movie in memory, see open).
+        if (GameAssets::read(&mFile, frame, sizeof(frame), static_cast< s32 >(mSoundOffset)) != static_cast< s32 >(sizeof(frame))) {
+            return;
+        }
+        u8* const record = sSoundRecord.room(frame->mAudioSize);
+        const u32 recordAt = mSoundOffset + sizeof(MovieFrameHeader) + frame->mVideoSize + frame->mAudioSize * track;
+        if (frame->mAudioSize == 0 ||
+            GameAssets::read(&mFile, record, static_cast< s32 >(frame->mAudioSize), static_cast< s32 >(recordAt)) != static_cast< s32 >(frame->mAudioSize)) {
+            return;
+        }
+        if (host->movie_audio(host->user, record, frame->mAudioSize) == 0) {
+            return;
+        }
+#else
         memcpy(frame, mData + mSoundOffset, sizeof(frame));
         const u8* const video = mData + mSoundOffset + sizeof(MovieFrameHeader);
 
         if (host->movie_audio(host->user, video + frame->mVideoSize + frame->mAudioSize * track, frame->mAudioSize) == 0) {
             return;
         }
+#endif
 
         mSoundOffset += mSoundFrameSize;
         mSoundFrameSize = frame->mNextFrameSize;

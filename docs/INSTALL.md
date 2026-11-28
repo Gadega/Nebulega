@@ -42,8 +42,8 @@ From a command prompt you can also run `nebulega_convert.exe "<disc image>" --ft
    or password (anonymous).
 4. Go to **`/dev_hdd0/game/SMGP00001/USRDIR/`** on the PS3 side.
 5. Upload **`game.pak`** from `Nebulega files` into that folder. Leave everything already there as it is.
-6. Start **Nebulega** on the PS3. (If its setup screen is already open, it notices the upload, waits until it has
-   finished and starts the game by itself.)
+6. Start **Nebulega** on the PS3. (If its setup screen is already open, it notices the upload and waits until it has
+   finished; then press **START** to play.)
 
 ## Step 3b: copy from a USB drive
 
@@ -51,11 +51,15 @@ From a command prompt you can also run `nebulega_convert.exe "<disc image>" --ft
 2. Copy the **`Nebulega files`** folder to the drive (or just the four files in it: `game.pak.000`, `.001`, `.002`
    and `game.pak.parts`). The files can be on the drive's top level or inside one folder.
 3. Start **Nebulega** on the PS3. The setup screen appears because the game file is not installed yet.
-4. Plug the drive in. The copy starts by itself: a progress bar shows how far it is and how fast it goes. Each piece
-   is checked as it is copied; a damaged piece or a removed drive is reported and the copy waits for you again.
-5. When it reaches 100 %, the game starts. The USB drive is not needed after that.
+4. Plug the drive in. The copy starts by itself: a progress bar shows how far it is, how fast it goes (about
+   17-20 MB/s, roughly 4 minutes) and how long is left. Each piece is checked as it is copied; a damaged piece or a
+   removed drive is reported and the copy waits for you again. Opening the XMB during the copy slows it down until
+   you close it.
+5. When it reaches 100 %, press **START** to play. The USB drive is not needed after that.
 
-On the setup screen, **Triangle** searches the USB drives again at once and **Circle** quits to the XMB.
+On the setup screen, **Triangle** searches the USB drives again at once (or tries again after an error), **SELECT**
+goes back to the XMB (during a copy it stops it and removes the half-copied file), and **START** starts the game once
+the files are there. The screen shows itself at 1080p when the TV takes it and fits any PS3 resolution.
 
 ## Step 4: the first start
 
@@ -77,7 +81,6 @@ On the setup screen, **Triangle** searches the USB drives again at once and **Ci
 | L1 | C |
 | R1 or L2 | Z |
 | START | + |
-| L3 | − |
 | D-pad | D-pad |
 | Right stick | Pointer (Star Bits) |
 | SELECT | HOME |

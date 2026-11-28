@@ -105,6 +105,14 @@ INPUT_SEMANTIC = {'POSITION': 'POSITION', 'BLENDINDICES': 'BLENDWEIGHT', 'NORMAL
                   'COLOR1': 'COLOR1', 'TEXCOORD0': 'TEXCOORD0', 'TEXCOORD1': 'TEXCOORD1', 'TEXCOORD2': 'TEXCOORD2'}
 
 
+# The projected texgen's guard `if (res.z == 0.0) res.xy = clamp(res.xy * 0.5, -1.0, 1.0);` compiles to MOVC and a
+# conditional MAX into the output; through cgcomp on the RSX it took effect where it should not (the lake, the crystals:
+# texture places wrong per vertex). The same value with no condition codes (hlsl_to_cg.py: the divide's side).
+GUARD = 'if (res.z == 0.0) res.xy = clamp(res.xy * 0.5, -1.0, 1.0);'
+GUARD_FREE = 'res.xy = lerp(clamp(res.xy * 0.5, -1.0, 1.0), res.xy, abs(sign(res.z)));'
+def branchless_guard(cg):
+    return cg.replace(GUARD, GUARD_FREE)
+
 def convert(text, name):
     text = '\n'.join(l for l in text.split('\n') if not l.startswith('#include'))
     # The material's rows live in c[6..17].

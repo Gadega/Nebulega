@@ -1,0 +1,6 @@
+// Debugging the Sun's glare (debug menu "Glare test"): one of its inputs as an opaque colour.
+uniform float4 m[2];
+struct Varyings { float4 color : COLOR0; float2 uv0 : TEXCOORD0; float2 uv1 : TEXCOORD1; };
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) {
+ float k=saturate(m[0].a); outColor=float4(k,k,k,1.0);
+}

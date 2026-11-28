@@ -73,6 +73,7 @@ static void host_logf(const char* fmt, ...) __attribute__((format(printf, 1, 2))
 
 static FILE* gLogFile;
 static int64_t gHeapLive, gPrivateLive; /* the game's heap blocks and private asset copies still held (memory report) */
+void host_matrix_tick(void);
 static const char* volatile gExitReason; /* set by SELECT, Quit Game or the test timer: the frame loop leaves */
 static volatile uint32_t gWatchdogFrames;
 static volatile uint64_t gExitStartedUs; /* independent watchdog bounds shutdown */
@@ -719,6 +720,16 @@ static int store_find(const char* path, NebulaAssetEntry* out) {
     if (folderOnly && (gNodes[node].flags & 1u) == 0) return 0;
     return entry_out((int32_t)node, out);
 }
+#if defined(__PPU__)
+/* movie.c: where a movie lies in the store, read with a file handle of its own */
+int host_movie_locate(const char* name, uint64_t* position, uint32_t* length) {
+    NebulaAssetEntry e;
+    if (!store_find(name, &e) || e.folder) return 0;
+    *position = e.position, *length = e.length;
+    return 1;
+}
+const char* host_pak_path(void) { return gPakPath ? gPakPath : ""; }
+#endif
 
 /* A whole file of the store by its path (malloc'd): the XMB pictures (xmb_setup.c). */
 int host_read_asset(const char* path, uint8_t** data, uint32_t* size) {
@@ -1403,6 +1414,7 @@ static void svc_frame_wait(void* user) {
     ps3_pad_refresh();
     /* SELECT is the HOME button now (svc_input_read); the HOME Menu's Quit leaves. */
     if (gExitReason) leave_cleanly();
+    host_matrix_tick();
     gWatchdogFrames++;
 #endif
     gNextFrameNs += step;
@@ -1558,7 +1570,7 @@ static void home_back(void) {
 }
 
 /* Player 1: a DualShock as a Wii Remote and Nunchuk. Cross A, Circle and R2 B, Square spin, Triangle 1, L1 C, R1 and L2 Z,
-   START +, L3 -, the D-pad the Remote's; the left stick moves, the right stick points (a cursor kept here, always on).
+   START + (no - : it opened the same menu), the D-pad the Remote's; the left stick moves, the right stick points (a cursor kept here, always on).
    SELECT is the HOME button (its menu: up, down, Cross, Circle). Off the PS3, SMG_INPUT scripts it: "frame:button+button,frame:,..." holds
    those buttons from that frame to the next entry (names: cross circle square triangle l1 r1 l2 r2 l3 r3 start up
    down left right; "rs<dir>" pushes the right stick, "ls<dir>" the left, dir one of u d l r). */
@@ -1654,7 +1666,7 @@ static uint32_t svc_input_read(void* user, uint32_t player, NebulaInputDevice* d
     if (b & PS3_L1) w |= NEBULA_BUTTON_C;
     if (b & (PS3_R1 | PS3_L2)) w |= NEBULA_BUTTON_Z;
     if (b & PS3_START) w |= NEBULA_BUTTON_PLUS;
-    if (b & PS3_L3) w |= NEBULA_BUTTON_MINUS;
+    /* L3 was the Remote's - : it opens the same menu as START (+), so it is no longer mapped (2026-11-28) */
     if (b & PS3_SELECT) w |= NEBULA_BUTTON_HOME;
     if (b & PS3_UP) w |= NEBULA_BUTTON_UP;
     if (b & PS3_DOWN) w |= NEBULA_BUTTON_DOWN;
@@ -1802,12 +1814,37 @@ static void svc_voices_setup(void* user, NebulaVoice* v, uint32_t count, const N
     SVC_AT("voices_setup", 1); (void)user; audio_voices_setup(v, count, e); }
 static void svc_voices_mix(void* user, float gain, uint32_t used) { (void)user; audio_voices_mix(gain, used); }
 static void svc_voices_frame(void* user) { (void)user; audio_voices_frame(); }
+/* The movies (movie.c): their sound queued for the output thread, their pictures decoded on a thread of their own. */
+#if defined(__PPU__)
+int movie_host_audio(const void* record, uint32_t size);
+void movie_host_audio_control(uint32_t what, int32_t value, int32_t ms);
+double movie_host_audio_position(void);
+void movie_host_frame(const char* name, int32_t frame, float rate, uint32_t width, uint32_t height);
+#endif
 static int svc_movie_audio(void* user, const void* record, uint32_t size) {
-    SVC_AT("movie_audio", 1); (void)user, (void)record, (void)size; return NEBULA_MOVIE_AUDIO_QUEUE_FRAMES; }
+    SVC_AT("movie_audio", 1); (void)user;
+#if defined(__PPU__)
+    return movie_host_audio(record, size);
+#else
+    (void)record, (void)size; return NEBULA_MOVIE_AUDIO_QUEUE_FRAMES;
+#endif
+}
 static void svc_movie_audio_control(void* user, uint32_t what, int32_t v, int32_t ms) {
-    SVC_AT("movie_audio_control", 1); (void)user, (void)what, (void)v, (void)ms; }
+    SVC_AT("movie_audio_control", 1); (void)user;
+#if defined(__PPU__)
+    movie_host_audio_control(what, v, ms);
+#else
+    (void)what, (void)v, (void)ms;
+#endif
+}
 static double svc_movie_audio_position(void* user) {
-    SVC_AT("movie_audio_position", 1); (void)user; return 0.0; }
+    SVC_AT("movie_audio_position", 1); (void)user;
+#if defined(__PPU__)
+    return movie_host_audio_position();
+#else
+    return 0.0;
+#endif
+}
 /* The audio clock (NEBULA_AUDIO_START): a thread of its own that runs the game's sound ticks (nebula_game_sound_frame)
    at the rate asked, catching up after a late wake. The ticks take the game thread's sound commands (SoundRing): with no
    clock nobody reads them and the ring grows by about 14 KB a frame until an arena runs out. The SPU mixer will drive
@@ -1929,6 +1966,7 @@ typedef struct WarpStage {
     uint32_t stars;
 } WarpStage;
 static const WarpStage kWarpStages[] = {
+    {"PeachCastleGardenGalaxy", 1u}, /* the game's first stage first (the user, 2026-11-28) */
     {"AstroGalaxy", 1u},
     {"EggStarGalaxy", 5u}, {"HoneyBeeKingdomGalaxy", 5u}, {"SurfingLv1Galaxy", 1u},
     {"FlipPanelExGalaxy", 1u}, {"TriLegLv1Galaxy", 1u},
@@ -1993,6 +2031,18 @@ static uint32_t svc_display_extent(void* user) {
     SVC_AT("display_extent", 1); (void)user; return 0; }
 static uint32_t svc_option(void* user, uint32_t what) {
     SVC_AT("option", 1); (void)user, (void)what; return 0; }
+/* The test matrix (render_rsx.c): 600 frames into each stage (FileSelect: the title screen), and by L3. */
+void render_rsx_capture_matrix(const char* tag);
+static int gMatrixStage;
+static uint32_t gMatrixStageFrames;
+static char gMatrixStageName[64];
+void host_matrix_tick(void) {
+    if (!gMatrixStage) return;
+    if (++gMatrixStageFrames == 600) {
+        gMatrixStage = 0;
+        render_rsx_capture_matrix(gMatrixStageName);
+    }
+}
 static void svc_game_stage(void* user, const char* name) {
     SVC_AT("game_stage", 1);
     (void)user;
@@ -2001,6 +2051,7 @@ static void svc_game_stage(void* user, const char* name) {
     if (strncmp(last, name, sizeof(last) - 1) != 0) { /* called every frame: log changes only */
         snprintf(last, sizeof(last), "%s", name);
         host_logf("stage %s", name);
+        /* no automatic test matrix any more (it rewrote smg_<stage>_*.bmp on every start, 2026-11-28): L3 only */
         render_warm_all(); /* its textures to the RSX before the first frame draws them */
         /* Five seconds into each stage, one frame's draws go to the log (a stage that draws wrong: what it sent). */
         if (strcmp(name, "FileSelect") != 0) gStageDumpAt = gFrames + 300;
@@ -2027,7 +2078,12 @@ static void svc_game_stage(void* user, const char* name) {
 }
 static void svc_movie_frame(void* user, const char* name, int32_t frame, float rate, const void* data, uint64_t size, uint32_t w, uint32_t h) {
     SVC_AT("movie_frame", 1);
-    (void)user, (void)name, (void)frame, (void)rate, (void)data, (void)size, (void)w, (void)h;
+    (void)user, (void)data, (void)size;
+#if defined(__PPU__)
+    movie_host_frame(name, frame, rate, w, h);
+#else
+    (void)name, (void)frame, (void)rate, (void)w, (void)h;
+#endif
 }
 static void svc_presence(void* user, const uint16_t* g, const uint16_t* s, int32_t stars) {
     SVC_AT("presence", 1); (void)user, (void)g, (void)s, (void)stars; }
@@ -2133,15 +2189,30 @@ static void on_crash(int sig, siginfo_t* info, void* ctx) {
 /* ---- start ------------------------------------------------------------------------------------------------------ */
 
 #if defined(__PPU__)
+/* The XMB over the game (PS button): open from MENU_OPEN / DRAW_BEGIN to MENU_CLOSE / DRAW_END. The setup screen's copy
+   slows down meanwhile, so the XMB's own reads from the hard drive (its icons) do not queue behind our writes. */
+static volatile int gXmbMenu, gXmbDraw;
+static volatile uint32_t gXmbEvents;
+uint32_t host_xmb_events(void) { return gXmbEvents; }
+int host_xmb_open(void) { return gXmbMenu || gXmbDraw; }
 static void on_sysutil(u64 status, u64 param, void* user) {
     (void)param, (void)user;
     if (status == SYSUTIL_EXIT_GAME && !gExitReason) gExitReason = "XMB Quit Game"; /* the frame loop leaves */
+    if (status == SYSUTIL_MENU_OPEN) gXmbMenu = 1;
+    if (status == SYSUTIL_MENU_CLOSE) gXmbMenu = 0;
+    if (status == SYSUTIL_DRAW_BEGIN) gXmbDraw = 1;
+    if (status == SYSUTIL_DRAW_END) gXmbDraw = 0;
+    if (status >= SYSUTIL_DRAW_BEGIN && status <= SYSUTIL_MENU_CLOSE) gXmbEvents++; /* render_rsx.c: the system drew */
+    if (status >= SYSUTIL_DRAW_BEGIN && status <= SYSUTIL_MENU_CLOSE)
+        smg_log("[xmb] event 0x%04llx at %llu ms\n", (unsigned long long)status, (unsigned long long)(now_ns() / 1000000ull));
 }
 
 /* Every frame kicks it (frame_wait). No frame for 15 s (60 before the first): the game is stuck. Write where it stopped and
    leave to the XMB, so the console needs no power-off. Like Ship of Gadeguion's rsx-watchdog. */
 /* A frame of something else than the game (the first start's setup screen): the watchdog sees the console alive. */
 void host_frame_kick(void) { gWatchdogFrames++; }
+/* The setup screen (setup_screen.c) runs before the frame loop: it asks here whether Quit Game came. */
+int host_exit_requested(void) { return gExitReason != NULL; }
 static void watchdog_main(void* arg) {
     (void)arg;
     uint32_t seen = gWatchdogFrames, still = 0;

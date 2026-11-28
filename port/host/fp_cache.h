@@ -45,6 +45,8 @@ static FpPlan *fp_plan(const rsxFragmentProgram *fp,uint32_t size) {
   else if(!strcmp(name,"sheet"))kind=3;
   else if(!strcmp(name,"screen"))kind=4;
   else if(!strcmp(name,"wscreen"))kind=5;
+  else if(!strncmp(name,"scrmaps[",8)){kind=6;row=(uint32_t)atoi(name+8);}
+  else if(!strcmp(name,"scrxf"))kind=7;
   if(!kind)continue;
   if(count==FP_BIND_MAX || cs[i].index>size-4)return NULL;
   const uint32_t *table=(const uint32_t*)(base+cs[i].index);uint32_t n=table[0];
@@ -75,6 +77,7 @@ static int fp_evict_one(void) {
 static int cached_fragment(const rsxFragmentProgram *fp,uint32_t size,const RDraw *d) {
  if(!SMG_FP_CACHE || gNoCaches)return 0;
  const uint64_t started=smg_now_ns();FpPlan *plan=fp_plan(fp,size);if(!plan)return 0;
+ {int picks=0;for(uint32_t i=0;i<plan->count;i++)if(plan->bindings[i].kind==6)picks=1;screen_copy_note(d,picks);}
  float values[FP_BIND_MAX][4];uint64_t hash=1469598103934665603ull;
  for(uint32_t i=0;i<plan->count;i++) {
   FpBinding *b=&plan->bindings[i];memset(values[i],0,16);
@@ -86,6 +89,8 @@ static int cached_fragment(const rsxFragmentProgram *fp,uint32_t size,const RDra
   }
   else if(b->kind==4){values[i][0]=1.0f/(float)W;values[i][1]=1.0f/(float)H;values[i][2]=(float)W;values[i][3]=(float)H;}
   else if(b->kind==5){values[i][0]=1.0f/(float)W;values[i][1]=1.0f/(float)H;values[i][2]=gWaterWposOff?0.0f:1.0f;values[i][3]=0.0f;}
+  else if(b->kind==6)screen_copy_values((int)b->row,d,values[i]);
+  else if(b->kind==7)screen_copy_values(-1,d,values[i]);
   uint32_t words[4];memcpy(words,values[i],16);
   for(int j=0;j<4;j++){hash^=words[j];hash*=1099511628211ull;}
  }

@@ -1,6 +1,6 @@
 # Nebulega - Nebula for the PS3
 
-**Port by: Gadega** · version **0.1.0-alpha**
+**Port by: Gadega** · version **0.2.0-alpha**
 
 Nebulega runs **Super Mario Galaxy** natively on the PlayStation 3. It is built on
 [Nebula](https://github.com/keepvaibin/nebula), the native PC port of the game's decompilation, with a PS3 host
@@ -38,7 +38,8 @@ The full, step-by-step tutorial (FTP and USB) is in **[docs/INSTALL.md](docs/INS
 | Frame rate | 60 fps in many places; busy scenes drop to 40-50 fps. The main work for the next versions. |
 | Audio | Music and effects on the SPUs. |
 | Resolution | 720p. 1080p is experimental (video memory runs short). |
-| Install | First-start setup screen: game file by FTP (recommended) or from a FAT32 USB drive. |
+| Cutscenes | Play with their sound (some pictures skipped in busy moments). |
+| Install | First-start setup screen: game file by FTP (recommended) or from a FAT32 USB drive (~4 minutes). |
 
 ## Documents
 
@@ -54,6 +55,9 @@ The full, step-by-step tutorial (FTP and USB) is in **[docs/INSTALL.md](docs/INS
 - **Nebula** (keepvaibin and contributors): the native port this is built on.
 - **Petari** (the Super Mario Galaxy decompilation project) and its contributors.
 - **PSL1GHT** and the ps3dev toolchain.
+- **Mayo1970**: the Nebulega logo (the Luma in the XMB before the game files are installed).
+- The setup screen's picture is the **NASA, ESA, CSA, STScI** Webb image "Cosmic Cliffs" (public domain); its font is
+  **Orbitron** by Matt McInerney (SIL Open Font License, `port/assets/setup/OFL.txt`).
 
 ## Legal
 

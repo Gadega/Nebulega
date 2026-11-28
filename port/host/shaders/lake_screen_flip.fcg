@@ -1,0 +1,19 @@
+#define FLIP 1
+/* Peach's castle lake's bottom (pfca1149b55822346: the screen copy warped by an indirect texture, then
+   saturate((m[3] + t * colour - 0.5) * 2)), read where the pixel is on the screen (WPOS, origin at the bottom) instead
+   of the game's projected texture coordinates: as water_back_screen.fcg, whose material had the same flat colour that
+   moved with the camera. screen = (1/width, 1/height, width, height) of the surface drawn to. */
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;float4 wpos : WPOS;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1,
+ uniform float4 m[4], uniform float4 screen, out float4 outColor : COLOR) {
+ const float3 sv=floor(tex2D(tex0,i.uv0).abg*255.0+0.5)-128.0;
+#if defined(FLIP)
+ const float2 uv=float2(i.wpos.x*screen.x,i.wpos.y*screen.y);
+#else
+ const float2 uv=float2(i.wpos.x*screen.x,1.0-i.wpos.y*screen.y);
+#endif
+ const float2 offset=float2(dot(m[1].xyz,sv),dot(m[2].xyz,sv));
+ const float4 t=tex2D(tex1,(uv*m[0].xy+offset)/m[0].zw);
+ const float3 rc=saturate((m[3].rgb+t.rgb*i.color.rgb-128.0/255.0)*2.0);
+ outColor=float4(rc,saturate(t.a*i.color.a));
+}

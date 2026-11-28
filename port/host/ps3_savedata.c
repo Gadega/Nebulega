@@ -197,6 +197,40 @@ static int gSlotSaved[SLOTS + 1]; /* a PS3 save exists for the slot (seen at the
 static uint32_t gSlotCrc[SLOTS + 1]; /* the CRC-32 of the slot's container as last read or written (0 unknown) */
 int savedata_busy(void) { return gBusy; }
 
+/* The save mirror (2026-11-28): the PS3's save utility takes 1-2 s a slot, so reading every slot at the start held the
+   black Boot scene for 7-11 s. USRDIR/save_mirror.bin keeps the last container read or written (and each slot's
+   state); the start reads it at once, and the writer thread reads the PS3 saves afterwards: when they differ (a save
+   deleted or restored in the XMB) the mirror takes them for the next start. */
+#define MIRROR GAME_DIR "/USRDIR/save_mirror.bin"
+#define MIRROR_MAGIC 0x534D4731u /* "SMG1" */
+static void mirror_save(const uint8_t* data, uint32_t size) {
+    FILE* f = fopen(MIRROR ".tmp", "wb");
+    if (!f) return;
+    const uint32_t head[2] = {MIRROR_MAGIC, size};
+    int ok = fwrite(head, 4, 2, f) == 2 && fwrite(gSlotSaved, sizeof(gSlotSaved), 1, f) == 1 &&
+             fwrite(gSlotCrc, sizeof(gSlotCrc), 1, f) == 1 && fwrite(data, 1, size, f) == size;
+    ok &= fclose(f) == 0;
+    if (ok) { remove(MIRROR); ok = rename(MIRROR ".tmp", MIRROR) == 0; }
+    if (!ok) remove(MIRROR ".tmp");
+}
+static int mirror_load(uint8_t* out, uint32_t capacity, uint32_t* length) {
+    FILE* f = fopen(MIRROR, "rb");
+    if (!f) return 0;
+    uint32_t head[2] = {0, 0}, count;
+    int saved[SLOTS + 1];
+    uint32_t crcs[SLOTS + 1];
+    int ok = fread(head, 4, 2, f) == 2 && head[0] == MIRROR_MAGIC && head[1] <= capacity &&
+             fread(saved, sizeof(saved), 1, f) == 1 && fread(crcs, sizeof(crcs), 1, f) == 1 && fread(out, 1, head[1], f) == head[1];
+    fclose(f);
+    if (!ok || !valid(out, head[1], &count)) return 0;
+    memcpy(gSlotSaved, saved, sizeof(saved)), memcpy(gSlotCrc, crcs, sizeof(crcs));
+    *length = head[1];
+    return 1;
+}
+static int read_ps3(uint8_t* out, uint32_t capacity, uint32_t* length);
+static volatile int gVerifyWanted;
+static uint32_t gVerifyCapacity;
+
 int savedata_write(const uint8_t* data, uint32_t size) {
     uint32_t count;
     if (!valid(data, size, &count)) return -1;
@@ -258,12 +292,33 @@ static void writer_main(void* arg) {
         sysMutexLock(gPendLock, 0);
         job = gPend, size = gPendSize, gPend = NULL;
         sysMutexUnlock(gPendLock);
+        if (gVerifyWanted && !job) {
+            /* the PS3 saves against the mirror the start used */
+            gVerifyWanted = 0;
+            uint8_t* ps3 = (uint8_t*)malloc(gVerifyCapacity);
+            uint8_t* mir = (uint8_t*)malloc(gVerifyCapacity);
+            uint32_t n = 0, m = 0;
+            int savedCopy[SLOTS + 1];
+            uint32_t crcCopy[SLOTS + 1];
+            memcpy(savedCopy, gSlotSaved, sizeof(savedCopy)), memcpy(crcCopy, gSlotCrc, sizeof(crcCopy));
+            const int r = ps3 && mir ? read_ps3(ps3, gVerifyCapacity, &n) : -1;
+            const int same = r == 1 && mirror_load(mir, gVerifyCapacity, &m) && m == n && !memcmp(mir, ps3, n);
+            if (r == 1 && !same) {
+                mirror_save(ps3, n); /* read_ps3 set each slot's state from the PS3 saves */
+                smg_log("[save] the PS3 saves differ from the mirror the start used: the next start reads them\n");
+            } else {
+                memcpy(gSlotSaved, savedCopy, sizeof(savedCopy)), memcpy(gSlotCrc, crcCopy, sizeof(crcCopy));
+                smg_log("[save] the PS3 saves %s\n", r == 1 ? "match the mirror" : r == 0 ? "are none (the mirror stays)" : "could not be read");
+            }
+            free(ps3), free(mir);
+            continue;
+        }
         if (!job) { sysUsleep(100000); continue; }
-        savedata_write(job, size);
+        if (savedata_write(job, size) == 1) mirror_save(job, size);
         free(job);
     }
 }
-void savedata_write_async(const uint8_t* data, uint32_t size) {
+static int writer_up(void) {
     if (!gWriterUp) {
         sys_mutex_attr_t attr;
         memset(&attr, 0, sizeof(attr));
@@ -271,11 +326,16 @@ void savedata_write_async(const uint8_t* data, uint32_t size) {
         attr.attr_pshared = SYS_MUTEX_ATTR_NOT_PSHARED, attr.attr_adaptive = SYS_MUTEX_ATTR_NOT_ADAPTIVE;
         sys_ppu_thread_t t;
         if (sysMutexCreate(&gPendLock, &attr) != 0 ||
-            sysThreadCreate(&t, writer_main, NULL, 1500, 256 * 1024, 0, (char*)"smg-save") != 0) {
-            savedata_write(data, size); /* no thread: as before, here */
-            return;
-        }
+            sysThreadCreate(&t, writer_main, NULL, 1500, 256 * 1024, 0, (char*)"smg-save") != 0)
+            return 0;
         gWriterUp = 1;
+    }
+    return 1;
+}
+void savedata_write_async(const uint8_t* data, uint32_t size) {
+    if (!writer_up()) {
+        if (savedata_write(data, size) == 1) mirror_save(data, size); /* no thread: as before, here */
+        return;
     }
     uint8_t* copy = (uint8_t*)malloc(size);
     if (!copy) return;
@@ -287,6 +347,17 @@ void savedata_write_async(const uint8_t* data, uint32_t size) {
 }
 
 int savedata_read(uint8_t* out, uint32_t capacity, uint32_t* length) {
+    if (mirror_load(out, capacity, length)) {
+        /* No PS3 save utility at the start: while it runs the system takes the screen (black, the title's music
+           playing, the flips no longer held to 60) - a check in the background did that to the title (2026-11-28). */
+        smg_log("[save] read the mirror (%u bytes)\n", *length);
+        return 1;
+    }
+    const int r = read_ps3(out, capacity, length);
+    if (r == 1) mirror_save(out, *length);
+    return r;
+}
+static int read_ps3(uint8_t* out, uint32_t capacity, uint32_t* length) {
     /* every slot's container, then one Nebula.sav of all their rows */
     uint8_t* parts[SLOTS + 1] = {0};
     uint32_t sizes[SLOTS + 1] = {0}, counts[SLOTS + 1] = {0}, rows = 0, data = 0;

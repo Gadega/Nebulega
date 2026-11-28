@@ -784,10 +784,12 @@ static void dump(const float* frames, uint32_t n) {
 static void dump(const float* frames, uint32_t n) { (void)frames, (void)n; }
 #endif
 
+void movie_audio_mix(float* frame, uint32_t n) __attribute__((weak));
 void audio_voices_frame(void) {
     OSTATE("publishing mixed frame");
     const uint32_t n = gFrameSamples;
     gFrameSamples = 0;
+    if (movie_audio_mix) movie_audio_mix(gFrame, n); /* movie.c: a movie's sound, with the game's */
     dump(gFrame, n);
     for (uint32_t i = 0; i < n && gFifoWrite - gFifoRead < FIFO_FRAMES; i++) {
         const uint32_t at = gFifoWrite % FIFO_FRAMES;

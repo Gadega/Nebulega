@@ -89,6 +89,56 @@ float4 enh_env(float4 t) { return t; }
 '''
 
 
+# A projected texture coordinate's divide, `(c.z != 0.0 ? c.xy / c.z : c.xy)`, compiles to a condition-code write and a
+# conditional move (SNERC / MULR (NE.x)); the vertex side's matching guard to MOVC / MAX (EQ.x). On the RSX through
+# cgcomp those came out wrong (2026-11-28: Peach's castle lake and the crystals took the wrong place of their textures,
+# per vertex, as the camera moved). The same value with no condition codes: q = |sign(z)| is 1 unless z is 0.
+PROJ_RE = re.compile(r'\(([A-Za-z_][\w.]*)\.z != 0\.0 \? \1\.xy / \1\.z : \1\.xy\)')
+def branchless_projection(cg):
+    return PROJ_RE.sub(lambda m: '(%s.xy / (%s.z + (1.0 - abs(sign(%s.z)))) * abs(sign(%s.z)) + %s.xy * (1.0 - abs(sign(%s.z))))'
+                       % ((m.group(1),) * 6), cg)
+
+# A screen copy (the frame copied into a texture: water, crystals, glass) is read in the game through a texture
+# coordinate projected from the eye position, which is the pixel's own place on the screen. On the RSX that coordinate
+# comes out wrong (Peach's castle lake: right on the CPU from the same rows, wrong on the screen; read by WPOS instead it
+# was right, 2026-11-28). Every projected read here can take the pixel's screen place instead: smg_pick, chosen per
+# draw by scrmaps (render_rsx.c sets a texture's flag when it is a screen copy; the debug row "Water screen copy" can
+# turn it off). A stage's projected coordinate belongs to the stage's own texture fetch.
+PROJ2_RE = re.compile(r'\(([A-Za-z_][\w.]*)\.xy / \(\1\.z \+ \(1\.0 - abs\(sign\(\1\.z\)\)\)\) \* abs\(sign\(\1\.z\)\) \+ \1\.xy \* \(1\.0 - abs\(sign\(\1\.z\)\)\)\)')
+PICK_HELPERS = """uniform float4 scrmaps[2];
+uniform float4 scrxf;
+float2 smg_pick(float2 proj, float on, float4 wpos) {
+    return lerp(proj, float2(wpos.x * scrxf.x, scrxf.z + wpos.y * scrxf.y), on);
+}
+"""
+def screen_pick(cg):
+    lines = cg.split('\n')
+    changed = False
+    i = 0
+    while i < len(lines):
+        if lines[i] == '    {':
+            j = i + 1
+            while j < len(lines) and lines[j] != '    }':
+                j += 1
+            block = range(i + 1, j)
+            fetches = [(k, int(m.group(1))) for k in block for m in re.finditer(r'tex2D\(tex(\d+),', lines[k])]
+            if fetches and any(PROJ2_RE.search(lines[k]) for k in block):
+                withproj = [u for k, u in fetches if PROJ2_RE.search(lines[k])]
+                unit = withproj[0] if withproj else fetches[0][1]
+                flag = 'scrmaps[%d].%s' % (unit // 4, 'xyzw'[unit % 4])
+                for k in block:
+                    new = PROJ2_RE.sub(lambda m: 'smg_pick(%s, %s, i.smg_wpos)' % (m.group(0), flag), lines[k])
+                    if new != lines[k]:
+                        lines[k] = new
+                        changed = True
+            i = j
+        i += 1
+    if not changed:
+        return cg
+    cg = '\n'.join(lines)
+    cg = re.sub(r'(struct Varyings \{.*?)(\n\};)', lambda m: m.group(1) + '\n    float4 smg_wpos : WPOS;' + m.group(2), cg, count=1, flags=re.S)
+    return cg.replace('struct Varyings {', PICK_HELPERS + 'struct Varyings {', 1)
+
 def strip_includes(text):
     return '\n'.join(l for l in text.split('\n') if not l.startswith('#include'))
 

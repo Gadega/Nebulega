@@ -7,6 +7,8 @@ P=${PS3DEV:-/usr/local/ps3dev}; export PATH=$P/bin:$P/ppu/bin:$PATH
 HERE=$(cd "$(dirname "$0")" && pwd)
 # Nebula's tree: the release's ../nebula, else this machine's checkout (NEBULA_DIR overrides).
 if [ -n "$NEBULA_DIR" ]; then N=$NEBULA_DIR; elif [ -d "$HERE/../nebula/native" ]; then N=$(cd "$HERE/../nebula" && pwd); else N=$HOME/smg-ps3/ref/nebula; fi
+# The vertex programs with a projected texgen (tools/projective_vps.py): render_rsx.c can transform them on the CPU.
+[ -d programs/vcg ] && python3 tools/projective_vps.py programs/vcg ${NEBULA_PROGRAMS:-$N/runtime/src/render/programs}/table.tsv host/projective_vps.h # else the shipped header
 S=$P/ppu/powerpc64-ps3-elf; G=$P/ppu/lib/gcc/powerpc64-ps3-elf/7.2.0
 rm -f build-ps3/host.o build-ps3/smg_nebula.elf build-ps3/smg_nebula.pkg
 # Shaders: Cg -> RSX microcode (cgcomp), embedded as C arrays. Our cgcomp (tools/cgcomp-fixed): PSL1GHT's let cgc's
@@ -97,6 +99,18 @@ ppu-gcc -O2 -g -std=gnu11 -mhard-float -Wall -Werror=implicit-function-declarati
 # NEBULEGA_VERSION=1.0 ./build_ps3_host.sh: a released build shows its version on the setup screen (none otherwise).
 VERSION_DEF=""
 [ -n "$NEBULEGA_VERSION" ] && VERSION_DEF="-DNEBULEGA_VERSION=\"$NEBULEGA_VERSION\""
+# The setup screen's picture and fonts (assets/setup: Webb "Cosmic Cliffs", public domain; Orbitron, SIL OFL 1.1) go into
+# the EBOOT; setup_ui.c draws them (FreeType from the PS3 toolchain's portlibs, stb_image for the JPEG).
+python3 tools/embed_setup_assets.py assets/setup host/setup_assets.h
+ppu-gcc -O2 -g -std=gnu11 -mhard-float -Wall -Wno-unused-function -Werror=implicit-function-declaration -I$P/ppu/include -I$P/portlibs/ppu/include \
+    -I$P/portlibs/ppu/include/freetype2 -I$N/third_party/stb -I$N/native/include -Ihost -D__PPU__ -c host/setup_ui.c -o build-ps3/setup_ui.o
+# The game's movies (movie.c): libjpeg (portlibs) decodes the pictures on a thread of their own; AltiVec writes the planes.
+# libjpeg is our own -O3 build (tools/libjpeg-ppu: the portlibs one is built with no -O at all, 40.9 ms a 640x368 picture
+# on hardware); its headers and library come first.
+# Build it with: CFLAGS="-O3 -mcpu=cell" ./configure --host=powerpc64-ps3-elf && make (jpeg-8b); without it the portlibs one links.
+JPEG=${SMG_LIBJPEG:-$HOME/smg-ps3/tools/libjpeg-ppu}
+ppu-gcc -O2 -g -std=gnu11 -mhard-float -maltivec -Wall -Werror=implicit-function-declaration -I$P/ppu/include -I$JPEG/src/jpeg-8b -I$P/portlibs/ppu/include -Ihost -D__PPU__ \
+    -c host/movie.c -o build-ps3/movie.o
 for f in tpl_png xmb_setup ps3_savedata setup_screen; do
     ppu-gcc -O2 -g -std=gnu11 -mhard-float -Wall -Werror=implicit-function-declaration -I$P/ppu/include -I$P/portlibs/ppu/include -Ihost -D__PPU__ $VERSION_DEF \
         -c host/$f.c -o build-ps3/$f.o
@@ -135,9 +149,9 @@ for f in audio mix_voice spu_jobs skin_async; do
         -I$N/native/include -Ihost -DSMG_TEST_SECONDS=${SMG_TEST_SECONDS:-0} ${SMG_AUDIO_CFLAGS} -c host/$f.c -o build-ps3/$f.o
 done
 ppu-g++ -mhard-float -fmodulo-sched -Wl,--gc-sections -Wl,--allow-multiple-definition -o build-ps3/smg_nebula.elf \
-    ${SMG_GAME_OBJ:-build-ps3-cpu/obj}/*.o build-ps3/host.o build-ps3/render_core.o build-ps3/debug.o build-ps3/render_rsx.o build-ps3/shader_bridge.o build-ps3/written_vs.o build-ps3/ps3_sys.o build-ps3/ps3_move.o build-ps3/tpl_png.o build-ps3/xmb_setup.o build-ps3/ps3_savedata.o build-ps3/setup_screen.o build-ps3/audio.o build-ps3/mix_voice.o build-ps3/spu_jobs.o build-ps3/skin_async.o \
+    ${SMG_GAME_OBJ:-build-ps3-cpu/obj}/*.o build-ps3/host.o build-ps3/render_core.o build-ps3/debug.o build-ps3/render_rsx.o build-ps3/shader_bridge.o build-ps3/written_vs.o build-ps3/ps3_sys.o build-ps3/ps3_move.o build-ps3/tpl_png.o build-ps3/xmb_setup.o build-ps3/ps3_savedata.o build-ps3/setup_screen.o build-ps3/setup_ui.o build-ps3/movie.o build-ps3/audio.o build-ps3/mix_voice.o build-ps3/spu_jobs.o build-ps3/skin_async.o \
     build-ps3/programs_vs.o \
-    -L$P/ppu/lib -L$P/portlibs/ppu/lib -lz -lrsx -lgcm_sys -lgem -lcamera -lspurs -lsysmodule -lio -laudio -lsysutil -llv2 -lrt -lm 2>&1 | grep -v "warning" || true
+    -L$P/ppu/lib -L$JPEG -L$P/portlibs/ppu/lib -lfreetype -ljpeg -lz -lrsx -lgcm_sys -lgem -lcamera -lspurs -lsysmodule -lio -laudio -lsysutil -llv2 -lrt -lm 2>&1 | grep -v "warning" || true
 test -f build-ps3/smg_nebula.elf
 sh ps3_pkg.sh build-ps3/smg_nebula.elf build-ps3/smg_nebula.pkg SMGP00001 "Super Mario Galaxy (PS3 port test)"
 # EBOOT.BIN on its own: copied over USRDIR/EBOOT.BIN of the installed game, no reinstall.

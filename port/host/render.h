@@ -30,6 +30,7 @@ typedef struct RTexture {
     void* backend; /* the backend's own copy (GPU memory) */
     uint32_t retry_frame; /* the frame its upload last failed (0 none): tried again a second later, not every draw */
     uint8_t channels;     /* a target's NebulaTargetChannels: what its samplers read (1 alpha everywhere, 2 red, 3 alpha one) */
+    uint8_t screen_copy;  /* a target holding a copy of the frame (its readers take the pixel's screen place: scrmaps) */
 } RTexture;
 
 /* What a vertex program hands its pixel program (mirrors sh::Out in shader_rt.h). */

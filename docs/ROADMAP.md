@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned after 0.1.0-alpha, most important first.
+What is planned after 0.2.0-alpha, most important first.
 
 ## A locked 60 fps
 
@@ -18,6 +18,11 @@ thread ~15 ms a frame, on one shared core.
 
 ## Graphics
 
+- Crystal refraction without the blocky look; Peach's Castle windows and the star pole drawn right (textures placed
+  from the world position: the port does not give the RSX the game's world matrices yet).
+- Galaxy skies and space backgrounds as on the Wii.
+- No black or frozen picture after the XMB or a system pop-up at 1080p (fixed at 720p in 0.2.0).
+- Glow (bloom) passes.
 - Matter Splatter's background in every frame.
 - Distant scenery in Gusty Garden and other galaxies.
 - The Good Egg horizon line.
@@ -27,6 +32,8 @@ thread ~15 ms a frame, on one shared core.
 ## Install and quality of life
 
 - **NTFS USB drives** read by the setup screen (no splitting needed).
+- Saving without the black moment, and saves changed in the XMB noticed without deleting `save_mirror.bin`.
+- Smoother cutscenes (picture decoding off the main processor).
 - Converter builds for **macOS and Linux**, with a simple window.
 - **Animated save icons** (the file's character head turning, as on the file select screen).
 - More game versions tested (Europe, Japan, Korea).

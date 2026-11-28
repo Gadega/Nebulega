@@ -29,6 +29,8 @@ extern float gVolMaster, gVolMusic, gVolEffects; /* audio.c */
 
 static uint32_t gWarpGalaxy, gWarpStarSel = 1;
 extern int gWrittenOff; /* render_core.c: Nebula's written materials' own stages */
+int gMovieVideoOff; /* movie.c: the movies' pictures decoded (0) or black (1) */
+extern int gRefractMode, gProjOnRsx, gNoMips; /* render_rsx.c: how the water's screen-copy reads find their place */
 extern int gRingGpuOff;
 extern int gCullOff;
 extern int gWrittenGpuOff;
@@ -73,14 +75,14 @@ static void find_step(int step) {
 }
 
 /* ---- the debug menu: categories of rows ---- */
-enum { IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO, IT_STATS, IT_FPS, IT_PACING, IT_WRITTEN, IT_RINGGPU, IT_CULL, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RAWRING, IT_WATERWPOS, IT_ARENA, IT_DXT, IT_DXTMIPS, IT_RAWCOLOUR, IT_SITECPU, IT_SCENEALPHA, IT_CHANNELS, IT_CULL_FACES, IT_TDEPTH, IT_DRANGE, IT_WARM, IT_MESHBUDGET, IT_MODE, IT_3D, IT_2D,
+enum { IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO, IT_STATS, IT_FPS, IT_PACING, IT_WRITTEN, IT_RINGGPU, IT_CULL, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RAWRING, IT_WATERWPOS, IT_ARENA, IT_DXT, IT_DXTMIPS, IT_RAWCOLOUR, IT_SITECPU, IT_SCENEALPHA, IT_CHANNELS, IT_CULL_FACES, IT_TDEPTH, IT_DRANGE, IT_WARM, IT_MESHBUDGET, IT_MOVIEPIC, IT_REFRACT, IT_PROJ, IT_WORLDROWS, IT_MIPS, IT_MODE, IT_3D, IT_2D,
        IT_DUMP, IT_SHOT, IT_MEMORY, IT_FIND, IT_REPORT, IT_SHAKE_METER, IT_MOVE_AIM, IT_QUIT };
 typedef struct { const char* name; int items[16]; int count; } DebugCat;
 static const DebugCat kCats[] = {
     {"Warp", {IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO}, 3},
     {"Performance", {IT_STATS, IT_FPS, IT_PACING}, 3},
     {"Graphics", {IT_DXT, IT_DXTMIPS, IT_RAWRING, IT_RAWCOLOUR, IT_WATERWPOS, IT_SITECPU, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RINGGPU, IT_CULL, IT_WRITTEN, IT_MODE, IT_3D, IT_2D}, 16},
-    {"Graphics 2", {IT_CULL_FACES, IT_DRANGE, IT_TDEPTH, IT_WARM, IT_MESHBUDGET, IT_SCENEALPHA, IT_CHANNELS, IT_ARENA}, 8},
+    {"Graphics 2", {IT_CULL_FACES, IT_DRANGE, IT_TDEPTH, IT_WARM, IT_MESHBUDGET, IT_SCENEALPHA, IT_CHANNELS, IT_ARENA, IT_MOVIEPIC, IT_REFRACT, IT_PROJ, IT_MIPS}, 12},
     {"Tools", {IT_REPORT, IT_SHOT, IT_MEMORY}, 3},
     {"Input", {IT_SHAKE_METER, IT_MOVE_AIM}, 2},
     {"Quit to the XMB", {IT_QUIT}, 1},
@@ -107,6 +109,10 @@ static void change(int item, int step) {
     case IT_FPS: gDbg.fps_mode = (gDbg.fps_mode + FPS_MODES + step) % FPS_MODES; break;
     case IT_PACING: gDbg.pacing = (gDbg.pacing + PACING_MODES + step) % PACING_MODES; break;
     case IT_WRITTEN: gWrittenOff ^= 1; break;
+    case IT_MOVIEPIC: gMovieVideoOff ^= 1; break;
+    case IT_REFRACT: gRefractMode = (gRefractMode + 1) % 3; break;
+    case IT_PROJ: gProjOnRsx ^= 1; break;
+    case IT_MIPS: gNoMips ^= 1; break;
     case IT_RINGGPU: gRingGpuOff ^= 1; break;
     case IT_CULL: gCullOff ^= 1; break;
     case IT_WRITTENGPU: gWrittenGpuOff ^= 1; break;
@@ -145,6 +151,13 @@ static void settings_load(void);
 int debug_input(uint32_t buttons, uint32_t pressed) {
     (void)buttons;
     settings_load();
+    if ((pressed & PS3_L3) && gDebugEnabled) { /* L3 (debug menu enabled): the test matrix where the player stands (render_rsx.c) */
+        extern void render_rsx_capture_matrix(const char* tag);
+        static int shots;
+        char tag[16];
+        snprintf(tag, sizeof(tag), "l3_%d", ++shots);
+        render_rsx_capture_matrix(tag);
+    }
     if (pressed & PS3_R3) { /* R3 alone opens and closes it (R3 is no game button) */
         if (!gDebugEnabled && !gDbg.menu_open) return 0;
         gDbg.menu_open ^= 1;
@@ -228,6 +241,10 @@ int debug_lines(char (*out)[64], int max, int* highlight) {
                 case IT_PACING: { static const char* const k[PACING_MODES] = {"game 60, skip late", "game 60, drop late", "locked (old)"};
                     LINE("Frame pacing       < %s >", k[gDbg.pacing % PACING_MODES]); break; }
                 case IT_WRITTEN: LINE("Written materials  %s", gWrittenOff ? "off (old fallback)" : "on"); break;
+                case IT_MOVIEPIC: LINE("Movie pictures     %s", gMovieVideoOff ? "off (black)" : "decoded"); break;
+                case IT_MIPS: LINE("Mipmaps            %s", gNoMips ? "off (full detail)" : "on"); break;
+                case IT_PROJ: LINE("Projected texgen   %s", gProjOnRsx ? "RSX (old)" : "CPU"); break;
+                case IT_REFRACT: LINE("Water screen copy  %s", gRefractMode == 0 ? "screen position" : gRefractMode == 1 ? "screen, flipped" : "game coords (old)"); break;
                 case IT_RAWRING: LINE("Water vertices     %s", gRawRingOff ? "PPU placed (old)" : "direct"); break;
                 case IT_WATERWPOS: LINE("Water screen reads %s", gWaterWposOff ? "projection (old)" : "pixel position"); break;
                 case IT_ARENA: LINE("Shared vertex buf. %s", gArenaOff ? "off (new meshes)" : "on"); break;

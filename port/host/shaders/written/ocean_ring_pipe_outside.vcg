@@ -1,0 +1,31 @@
+/* ocean_ring_pipe_outside.hlsl's vertex stage for the RSX, written by hand (tools/written_materials.py skips it: it reads
+   light 2). Rows from rc[24]: 0 colour, 1 warp, 2 channel, 3-8 coord[6]. The draw's lights follow its 9 rows (rc[5].x 33:
+   the count at rc[33], light n's rows from rc[34 + 4n]); with any other place the light's part is left out. */
+uniform float4 rc[468];
+void main(float3 pos : POSITION, float3 nrm : NORMAL, float4 c0 : COLOR0, float4 c1 : COLOR1,
+          float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2,
+          out float4 oPosition : POSITION, out float4 oColor : COLOR0, out float4 oColor1 : COLOR1,
+          out float4 oT0 : TEXCOORD0, out float4 oT1 : TEXCOORD1, out float4 oT2 : TEXCOORD2, out float4 oT3 : TEXCOORD3) {
+    float4 p = float4(pos, 1.0);
+    float3 eye = float3(dot(rc[18], p), dot(rc[19], p), dot(rc[20], p));
+    float4 e = float4(eye, 1.0);
+    float4 clip = float4(dot(rc[0], e), dot(rc[1], e), dot(rc[2], e), dot(rc[3], e));
+    oPosition = float4(rc[4].x * clip.x + rc[4].z * clip.w, rc[4].y * clip.y + rc[4].w * clip.w, clip.w - 2.0 * clip.z, clip.w);
+    float3 nt = float3(dot(rc[21].xyz, nrm), dot(rc[22].xyz, nrm), dot(rc[23].xyz, nrm));
+    float3 n3 = dot(nt, nt) > 0.0 ? normalize(nt) : nt;
+    float lit = 0.0;
+    if (rc[5].x == 33.0 && rc[33].x > 2.0) {
+        float4 le0 = rc[42];
+        float4 le2 = rc[44];
+        float4 le3 = rc[45];
+        float3 delta = float3(le2.z, le2.w, le3.x) - eye;
+        float3 ldir = dot(delta, delta) > 0.0 ? normalize(delta) : n3;
+        lit = le0.w * max(0.0, dot(ldir, n3));
+    }
+    oColor = float4(1.0, 1.0, 1.0, rc[26].x * saturate((rc[26].y * 255.0 + lit) / 255.0));
+    oColor1 = float4(0.0, 0.0, 0.0, 0.0);
+    float4 cc = float4(t0, 1.0, 1.0);
+    float4 nn = float4(nrm, 1.0);
+    oT0 = float4(dot(cc, rc[27]), dot(cc, rc[28]), dot(nn, rc[30]), dot(nn, rc[31]));
+    oT1 = float4(0.0, 0.0, 0.0, 0.0); oT2 = oT1; oT3 = oT1;
+}

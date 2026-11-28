@@ -1,0 +1,31 @@
+/* frame_depth.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[1];
+uniform float4 sheet;
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    float width, height;
+    width = sheet.x; height = sheet.y;
+    const float2 last = float2(width, height) - 1;
+    const float2 p = clamp(float2(floor(i.uv0.xy * float2(width, height) - 0.5)), float2(0, 0), last);
+    const float2 q = min(p + 1, last);
+    const float4 texels = float4(tex2D(tex0, (float2(p) + 0.5) / sheet.xy).r, tex2D(tex0, (float2(q.x, p.y) + 0.5) / sheet.xy).r, tex2D(tex0, (float2(p.x, q.y) + 0.5) / sheet.xy).r,
+                                 tex2D(tex0, (float2(q) + 0.5) / sheet.xy).r);
+    if (m[0].x != 0.0) {
+        const bool4 marked = texels >= 1.0;
+        const float on = (m[0].x == 1.0 ? any(marked) : all(marked)) ? 1.0 : 0.0;
+        return float4(on, on, on, on);
+    }
+    const float mean = (texels.x + texels.y + texels.z + texels.w) * 0.25;
+    const float depth = 1.0 - mean;
+    return float4(depth, depth, depth, 1.0);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

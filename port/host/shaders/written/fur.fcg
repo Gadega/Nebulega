@@ -1,0 +1,28 @@
+/* fur.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 color1 : COLOR1;
+    float4 uv0 : TEXCOORD0;
+    float4 wpos : WPOS;
+};
+uniform float4 m[16];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1) {
+    const float4 t0 = tex2D(tex0, i.uv0.xy);
+    const float4 t1 = tex2D(tex1, i.uv0.zw);
+    const float3 c0 = saturate(t0.rgb * i.color.rgb + m[4].r);
+    const float3 spec = m[6].w != 0.0 ? i.color1.rgb : float3(0.0, 0.0, 0.0);
+    float3 c = saturate((lerp(m[5].rgb, c0, t1.rgb) + spec) * 2.0);
+    const float a = saturate(m[4].b + t1.a * m[4].g);
+    if (round(a * 255.0) <= m[15].y) {
+        discard;
+    }
+    c = native_fog(c, i.wpos, m[7], m[8]);
+    return float4(c, a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1); }

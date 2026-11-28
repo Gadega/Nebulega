@@ -1,0 +1,24 @@
+/* big_bubble.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[5];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1) {
+    const float4 rainbow = tex2D(tex0, i.uv0.xy);
+    const float2 env_uv = i.uv1.z != 0.0 ? i.uv1.xy / i.uv1.z : i.uv1.xy;
+    const float env = tex2D(tex1, env_uv).a;
+    float3 c = saturate(rainbow.rgb + m[0].rgb * env);
+    float a = env;
+    c = saturate(lerp(c, m[1].rgb, m[1].a));
+    a = lerp(a, 0.875, m[1].a);
+    return float4(c, a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1); }

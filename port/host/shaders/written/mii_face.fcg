@@ -1,0 +1,57 @@
+/* mii_face.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[5];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float form = float(m[1].x);
+    const float4 t = tex2D(tex0, i.uv0.xy);
+    const float3 k = m[0].rgb;
+    float3 c;
+    float a;
+    if (form == 0) {
+        c = k;
+        a = 1.0;
+    } else if (form == 1) {
+        c = saturate((k + k * t.rgb) * 0.5);
+        a = 1.0;
+    } else if (form == 2) {
+        c = saturate(lerp(k, float3(t.r, t.a, t.b), t.g));
+        a = 1.0;
+    } else if (form == 3) {
+        c = t.rgb;
+        a = t.a;
+    } else if (form == 4) {
+        c = float3(0.0, 0.0, 0.0);
+        a = t.a;
+    } else {
+        c = saturate(k * t.rgb);
+        a = t.a;
+    }
+    const float chain = float(m[1].y);
+    if (chain == 1) {
+        c = saturate(c * i.color.rgb);
+    } else if (chain == 2) {
+        
+        
+        c = saturate(c * i.color.rgb);
+        const float a1 = saturate(-89.0 / 255.0 + lerp(246.0 / 255.0, 64.0 / 255.0, i.color.a));
+        c = saturate((c + i.color.rgb * a1) * 2.0);
+        a = 128.0 / 255.0;
+    } else if (chain == 3) {
+        c = saturate(saturate(c * i.color.rgb) * 2.0);
+    }
+    const float a8 = round(a * 255.0);
+    if (m[1].z != 0.0 ? a8 == 255.0 : a8 <= 0.0) {
+        discard;
+    }
+    return float4(c, a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

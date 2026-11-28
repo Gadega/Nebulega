@@ -1,0 +1,3 @@
+normal_map.fcg(27) : error C1008: undefined variable "normal_map_select"
+normal_map.fcg(30) : error C1008: undefined variable "normal_map_select"
+

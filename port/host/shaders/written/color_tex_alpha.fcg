@@ -1,0 +1,23 @@
+/* color_tex_alpha.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[5];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float a = tex2D(tex0, i.uv0.xy).a;
+    const float a8 = round(a * 255.0);
+    const float test = float(m[1].y);
+    const bool shown = test == 1 ? a8 == m[1].x : test == 2 ? a8 != m[1].x : a8 > m[1].x;
+    if (!shown) {
+        discard;
+    }
+    return float4(i.color.rgb, a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

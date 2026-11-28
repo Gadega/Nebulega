@@ -1,0 +1,17 @@
+/* The refraction behind water (056bbfd4e15b15ae, the Honeyhive waterfall's body) read where the pixel is on the screen
+   (WPOS, the RSX's window origin at the bottom) instead of through the game's projected texture coordinates, which
+   came out the same for every pixel on the RSX: one point of the copied frame, a flat colour that moved with the
+   camera. screen = (1/width, 1/height, width, height) of the surface drawn to. */
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;float4 wpos : WPOS;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1,
+ uniform float4 m[3], uniform float4 screen, out float4 outColor : COLOR) {
+ const float3 sv=floor(tex2D(tex0,i.uv0).abg*255.0+0.5)-128.0;
+#if defined(FLIP)
+ const float2 uv=float2(i.wpos.x*screen.x,i.wpos.y*screen.y);
+#else
+ const float2 uv=float2(i.wpos.x*screen.x,1.0-i.wpos.y*screen.y);
+#endif
+ const float2 offset=float2(dot(m[1].xyz,sv),dot(m[2].xyz,sv));
+ const float4 t=tex2D(tex1,(uv*m[0].xy+offset)/m[0].zw);
+ outColor=saturate(t*i.color);
+}

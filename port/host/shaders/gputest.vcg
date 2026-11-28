@@ -1,0 +1,8 @@
+// Debugging the RSX vertex path (SMG_GPU_TEST_VP): the model's own position scaled onto the screen, magenta; rc[] declared
+// (unused but for a zero) so the literals land after it, as in the game's programs.
+uniform float4 rc[460];
+void main(float3 pos : POSITION, out float4 oPosition : POSITION, out float4 oColor : COLOR0, out float4 oUv : TEXCOORD0) {
+    oPosition = float4(frac(pos.x * 0.001) * 1.8 - 0.9, frac(pos.z * 0.001) * 1.8 - 0.9, 0.0, 1.0) + rc[459] * 0.0;
+    oColor = float4(1.0, 0.0, 1.0, 1.0);
+    oUv = float4(0.0, 0.0, 0.0, 0.0);
+}

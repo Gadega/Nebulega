@@ -1,0 +1,27 @@
+/* frame_ripple.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[2];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float row = i.uv0.y * m[0].y;
+    const float pi = 3.14159265358979;
+    const float offset = m[0].w < 0.5
+                             ? m[0].x * sin(2.0 * pi * (m[1].x + row * m[1].y) / m[0].y)
+                             : m[0].x * sin(sin(m[1].y * row) * pi + m[1].x);
+    const float u = i.uv0.x - offset / m[0].z;
+    
+    const float4 frame = tex2D(tex0, i.uv0.xy);
+    if (u < 0.0 || u > 1.0) {
+        return frame;
+    }
+    return float4(tex2D(tex0, float2(u, i.uv0.y)).rgb, frame.a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

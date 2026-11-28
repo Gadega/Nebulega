@@ -1,0 +1,24 @@
+/* trample_star.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[6];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1) {
+    const float shade = saturate(2.0 * m[2].x * (1.0 - i.color.a));
+    const float4 t = tex2D(tex0, i.uv0.xy);
+    float3 c = saturate(i.color.rgb * t.rgb + shade);
+    if (m[2].y != 0.0) {
+        const float3 s = i.uv1.xyz;
+        c *= 1.0 - tex2D(tex1, s.z != 0.0 ? s.xy / s.z : s.xy).rgb;
+    }
+    return float4(c, t.a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1); }

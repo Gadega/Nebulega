@@ -1,0 +1,5 @@
+void main(float4 prm : COLOR0, float4 env : COLOR1, float4 uv : TEXCOORD0,
+uniform sampler2D tex : TEXUNIT1, out float4 outColor : COLOR) {
+const float4 t=tex2D(tex,uv.xy);
+outColor=float4(saturate(prm.rgb),prm.a);
+}

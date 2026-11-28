@@ -1,0 +1,25 @@
+/* vertex_color.hlsl's vertex stage for the RSX (tools/written_materials.py). */
+uniform float4 rc[468];
+struct NativeVertex { float3 pos; float3 eye; float3 nrm; float3 eye_nrm; float4 color0; float4 color1; float2 uv0; float2 uv1; float2 uv2; };
+struct NativeVaryings { float4 color; float4 color1; float4 uv0; float4 uv1; float4 uv2; float4 uv3; };
+void material_vertex(NativeVertex v, inout NativeVaryings o) {
+    o.color = v.color0;
+}
+void main(float3 pos : POSITION, float3 nrm : NORMAL, float4 c0 : COLOR0, float4 c1 : COLOR1,
+          float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2,
+          out float4 oPosition : POSITION, out float4 oColor : COLOR0, out float4 oColor1 : COLOR1,
+          out float4 oT0 : TEXCOORD0, out float4 oT1 : TEXCOORD1, out float4 oT2 : TEXCOORD2, out float4 oT3 : TEXCOORD3) {
+    float4 p = float4(pos, 1.0);
+    float4 eye = float4(dot(rc[18], p), dot(rc[19], p), dot(rc[20], p), 1.0);
+    float4 clip = float4(dot(rc[0], eye), dot(rc[1], eye), dot(rc[2], eye), dot(rc[3], eye));
+    oPosition = float4(rc[4].x * clip.x + rc[4].z * clip.w, rc[4].y * clip.y + rc[4].w * clip.w, clip.w - 2.0 * clip.z, clip.w);
+    NativeVertex v;
+    v.pos = pos; v.eye = eye.xyz; v.nrm = nrm;
+    float3 en = float3(dot(rc[21].xyz, nrm), dot(rc[22].xyz, nrm), dot(rc[23].xyz, nrm));
+    v.eye_nrm = dot(en, en) > 0.0 ? normalize(en) : en;
+    v.color0 = c0; v.color1 = c1; v.uv0 = t0; v.uv1 = t1; v.uv2 = t2;
+    NativeVaryings o;
+    o.color = float4(0.0, 0.0, 0.0, 0.0); o.color1 = o.color; o.uv0 = o.color; o.uv1 = o.color; o.uv2 = o.color; o.uv3 = o.color;
+    material_vertex(v, o);
+    oColor = o.color; oColor1 = o.color1; oT0 = o.uv0; oT1 = o.uv1; oT2 = o.uv2; oT3 = o.uv3;
+}

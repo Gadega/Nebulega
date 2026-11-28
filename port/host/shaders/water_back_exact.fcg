@@ -1,0 +1,9 @@
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1,
+ uniform float4 m[3], out float4 outColor : COLOR) {
+ const float3 sv=floor(tex2D(tex0,i.uv0).abg*255.0+0.5)-128.0;
+ const float2 uv=i.uv1.z!=0.0?i.uv1.xy/i.uv1.z:i.uv1.xy;
+ const float2 offset=float2(dot(m[1].xyz,sv),dot(m[2].xyz,sv));
+ const float4 t=tex2D(tex1,(uv*m[0].xy+offset)/m[0].zw);
+ outColor=saturate(t*i.color);
+}

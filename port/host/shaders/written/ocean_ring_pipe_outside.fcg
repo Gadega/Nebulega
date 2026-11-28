@@ -1,0 +1,14 @@
+/* ocean_ring_pipe_outside.hlsl's pixel stage, written by hand: m[0] colour, m[1] warp. */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[9];
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1) {
+    const float2 step = round(tex2D(tex0, i.uv0.xy).ab * 255.0) - 128.0;
+    const float2 texel = i.uv0.zw * m[1].zw + step * m[1].x;
+    const float3 c = saturate(m[0].rgb + tex2D(tex1, texel / m[1].zw).rgb);
+    const float a = saturate((m[0].a * (1.0 - i.color.a) - 0.5) * 2.0);
+    return float4(saturate(c + a), 1.0);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1); }

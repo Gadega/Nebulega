@@ -1,0 +1,26 @@
+/* ocean_ring_bloom.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[8];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float4 t0 = tex2D(tex0, i.uv0.xy);
+    const float4 t1 = tex2D(tex0, i.uv0.zw);
+    float3 c = saturate(m[1].rgb + t0.rgb * m[0].rgb);
+    float a = saturate(t0.a * m[0].a);
+    c = saturate(c + t1.rgb * m[0].rgb);
+    a = saturate(a + t1.a * m[0].a);
+    if (round(a * 255.0) <= 0.0) {
+        discard;
+    }
+    return float4(c, a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

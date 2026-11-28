@@ -1,0 +1,20 @@
+/* dof_final.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[1];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2) {
+    const float3 c = tex2D(tex0, i.uv0.xy).rgb;
+    const float3 sv = round(tex2D(tex2, i.uv0.xy).abg * 255.0);
+    const float2 offset = float2(sv.x - 128.0, sv.y - 128.0) * m[0].y;
+    const float ramp = tex2D(tex1, offset / m[0].zw).a;
+    return float4(c, saturate(ramp * m[0].x));
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1, tex2); }

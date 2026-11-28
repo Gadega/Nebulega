@@ -1,0 +1,57 @@
+/* normal_map.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[18];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2) {
+    const float mode = float(m[6].w);
+    const float k = m[8].y;
+    if (mode == 6) {
+        return float4(i.color.rgb, k);
+    }
+    const float2 size = m[8].zw;
+    const float3 ind = round(tex2D(tex0, i.uv0.xy).abg * 255.0) - 128.0;
+    const float2 offset = float2(dot(m[4].xyz, ind), dot(m[5].xyz, ind));
+    const float4 grad = tex2D(tex1, (i.uv0.zw * size + offset) / size);
+    const float3 rasc = m[7].z != 0.0 ? float3(1.0, 1.0, 1.0) : i.color.rgb;
+
+    
+    const float3 prev0 = saturate(normal_map_select(m[7].x, grad.rgb) * rasc);
+    const float alpha0 = grad.a;
+    
+    const float3 c2 = saturate(prev0 + normal_map_select(m[7].y, float3(alpha0, alpha0, alpha0)) * rasc);
+    const float lightB = m[7].w != 0.0 ? alpha0 : i.color.a;
+    const float alpha1 = saturate(m[2].a + k * (1.0 - lightB));
+    
+    const float3 t2 = tex2D(tex2, i.uv1.xy).rgb;
+    const float3 mixed = lerp(m[3].rgb, c2, t2);
+    if (mode == 4 || mode == 7) {
+        return float4(c2, k);
+    }
+    if (mode == 5) {
+        return float4(t2, k);
+    }
+    const float3 prev2 = saturate((mode == 2 || mode == 3 ? float3(alpha1, alpha1, alpha1) : m[2].rgb) + mixed);
+    if (mode == 3) {
+        return float4(prev2, k);
+    }
+    
+    float3 c;
+    if (mode == 1) {
+        c = alpha1 * prev2;
+    } else if (mode == 2) {
+        c = m[2].rgb + c2 * prev2;
+    } else {
+        c = prev2 + alpha1;
+    }
+    return float4(saturate(c * 2.0), k);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1, tex2); }

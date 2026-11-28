@@ -1,0 +1,17 @@
+// Built-in flat-color mesh pass, using the same rc[] and clip conventions as
+// the generated rigid-mesh programs. rc[6] is the optional pixel constant;
+// rc[7].x selects it, otherwise the CPU fallback uses the input vertex color.
+uniform float4 rc[460];
+void main(float3 pos : POSITION, float4 color : COLOR0, float2 uv : TEXCOORD0,
+          out float4 oPosition : POSITION, out float4 oColor : COLOR0,
+          out float4 oUv : TEXCOORD0) {
+    float4 p = float4(pos, 1.0);
+    float4 eye = float4(dot(rc[18], p), dot(rc[19], p), dot(rc[20], p), 1.0);
+    float4 clip = float4(dot(rc[0], eye), dot(rc[1], eye), dot(rc[2], eye), dot(rc[3], eye));
+    oPosition = float4(rc[4].x * clip.x + rc[4].z * clip.w,
+                       rc[4].y * clip.y + rc[4].w * clip.w,
+                       clip.w - 2.0 * clip.z, clip.w);
+    oColor = color;
+    if (rc[7].x > 0.5) oColor = rc[6];
+    oUv = float4(uv, 0.0, 0.0);
+}

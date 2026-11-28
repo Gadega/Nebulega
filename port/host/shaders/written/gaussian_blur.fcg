@@ -1,0 +1,40 @@
+/* gaussian_blur.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[1];
+uniform float4 sheet;
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    float width;
+    float height;
+    width = sheet.x; height = sheet.y;
+    const float2 step = m[0].xy / float2(width, height);
+    const float sigma = max(m[0].z / (step.x + step.y), 0.25);
+    const int radius = floor(ceil(3.0 * sigma));
+    const float k = -0.5 / (sigma * sigma);
+    const float2 uv = i.uv0.xy;
+    float4 sum = tex2Dlod(tex0, float4(uv, 0.0, 0.0));
+    float weights = 1.0;
+    for (int n = 1; n <= 31; n += 2) { if (n > radius) break;
+        const float w0 = exp(k * float(n * n));
+        const float w1 = exp(k * float((n + 1) * (n + 1)));
+        const float w = w0 + w1;
+        const float2 offset = step * ((float(n) * w0 + float(n + 1) * w1) / w);
+        sum += (tex2Dlod(tex0, float4(uv + offset, 0.0, 0.0)) + tex2Dlod(tex0, float4(uv - offset, 0.0, 0.0))) * w;
+        weights += 2.0 * w;
+    }
+    sum /= weights;
+    if (m[0].w > 0.0) {
+        const float a = saturate(sum.a * m[0].w);
+        return float4(a, a, a, a);
+    }
+    return float4(sum.rgb, 1.0);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

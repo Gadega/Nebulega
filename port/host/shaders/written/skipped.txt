@@ -1,0 +1,11 @@
+fur RSX vertex: vertex stage uses channel_light
+fur vertex: vertex stage uses channel_light
+mii_face RSX vertex: vertex stage uses channel_light
+mii_face vertex: vertex stage uses channel_light
+normal_map RSX vertex: vertex stage uses channel_light
+normal_map vertex: vertex stage uses channel_light
+ocean_bowl RSX vertex: vertex stage reads coordinate 3
+ocean_ring_pipe_outside RSX vertex: vertex stage uses native_
+ocean_ring_pipe_outside vertex: vertex stage uses native_light
+trample_star RSX vertex: vertex stage uses channel_light
+trample_star vertex: vertex stage uses channel_light

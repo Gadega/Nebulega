@@ -1,0 +1,23 @@
+/* spider_thread.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[1];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1) {
+    const float2 step = round(tex2D(tex1, i.uv0.zw).ab * 255.0) - 128.0;
+    const float2 texel = i.uv0.xy * m[0].zw + step * m[0].xy;
+    const float4 t = tex2D(tex0, texel / m[0].zw);
+    if (round(t.a * 255.0) <= 0.0) {
+        discard;
+    }
+    return float4(i.color.rgb * t.rgb, t.a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1); }

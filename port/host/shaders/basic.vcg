@@ -1,0 +1,7 @@
+// The renderer's vertices arrive in clip space (render_core.c transforms them): pass them on.
+void main(float4 position : POSITION, float4 color : COLOR0, float4 uv : TEXCOORD0,
+          out float4 outPosition : POSITION, out float4 outColor : COLOR0, out float4 outUv : TEXCOORD0) {
+    outPosition = position;
+    outColor = color;
+    outUv = uv;
+}

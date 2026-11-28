@@ -1,0 +1,46 @@
+// particle.hlsl for the RSX (NEBULA_SHADER_PARTICLE, including indirect texture lookup): texture 0 (1 for children) by prm
+// (COLOR0) and env (COLOR1) in the colour mode, alpha by the alpha mode, texture 3 multiplied in, the alpha test, fog.
+// m[]: MaterialConstants rows (fog 18, fog_color 19, alpha_ref 20, params 21, test 22). TEXCOORD2: the clip position.
+float flag(float flags, float bit) { return fmod(floor(flags / bit), 2.0); }
+bool compare(float op, float a8, float r8) {
+    return op == 0.0 ? false : op == 1.0 ? a8 < r8 : op == 2.0 ? a8 == r8 : op == 3.0 ? a8 <= r8 :
+           op == 4.0 ? a8 > r8 : op == 5.0 ? a8 != r8 : op == 6.0 ? a8 >= r8 : true;
+}
+void main(float4 prm : COLOR0, float4 env : COLOR1, float4 uv : TEXCOORD0, float4 corner : TEXCOORD1, float4 pos : TEXCOORD2,
+          uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, uniform sampler2D tex3 : TEXUNIT3,
+          uniform float4 m[23], uniform float4 sheet, out float4 outColor : COLOR) {
+    const float flags = m[21].z;
+    float2 st = uv.xy;
+    if (flag(flags, 4.0) > 0.5 && uv.z != 0.0) st /= uv.z;
+    if (flag(flags, 1.0) > 0.5) {
+        const float3 sv = floor(tex2D(tex2, corner.xy).abg * 255.0 + 0.5) - 128.0;
+        st += float2(dot(m[12].xyz, sv), dot(m[13].xyz, sv)) / max(sheet.xy, float2(1.0, 1.0));
+    }
+    const float4 t = flag(flags, 8.0) > 0.5 ? tex2D(tex1, st) : tex2D(tex0, st);
+    const float mode = m[21].x;
+    float3 c = mode == 0.0 ? t.rgb : mode == 1.0 ? prm.rgb * t.rgb : mode == 2.0 ? lerp(prm.rgb, float3(1.0, 1.0, 1.0), t.rgb) :
+               mode == 3.0 ? lerp(env.rgb, prm.rgb, t.rgb) : mode == 4.0 ? env.rgb + prm.rgb * t.rgb : prm.rgb;
+    c = saturate(c);
+    float a = m[21].y == 0.0 ? t.a * prm.a : prm.a;
+    if (flag(flags, 2.0) > 0.5) {
+        const float4 t3 = tex2D(tex3, corner.xy);
+        c *= t3.rgb;
+        a *= t3.a;
+    }
+    const float a8 = floor(a * 255.0 + 0.5);
+    const bool p0 = compare(m[22].x, a8, floor(m[20].x * 255.0 + 0.5));
+    const bool p1 = compare(m[22].y, a8, floor(m[20].y * 255.0 + 0.5));
+    const float logic = m[22].z;
+    const bool passes = logic == 0.0 ? (p0 && p1) : logic == 1.0 ? (p0 || p1) : logic == 2.0 ? (p0 != p1) : (p0 == p1);
+    if (!passes) discard;
+    const float type = m[19].w;
+    if (type != 0.0) {
+        const float ze = flag(type, 8.0) > 0.5 ? lerp(m[18].z, m[18].w, pos.z) : pos.w;
+        float f = saturate((ze - m[18].x) / max(m[18].y - m[18].x, 1.0e-6));
+        const float k = fmod(type, 8.0);
+        f = k == 4.0 ? 1.0 - exp2(-8.0 * f) : k == 5.0 ? 1.0 - exp2(-8.0 * f * f) : k == 6.0 ? exp2(-8.0 * (1.0 - f)) :
+            k == 7.0 ? exp2(-8.0 * (1.0 - f) * (1.0 - f)) : f;
+        c = lerp(c, m[19].rgb, f);
+    }
+    outColor = float4(c, a);
+}

@@ -1,0 +1,42 @@
+/* image_effect.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+};
+uniform float4 m[3];
+uniform float4 sheet;
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float mode = float(m[2].x);
+    if (mode == 7) {
+        float width, height;
+        width = sheet.x; height = sheet.y;
+        const float2 texel = 1.0 / float2(width, height);
+        const float2 uv = i.uv0.xy;
+        const float4 box = (tex2D(tex0, uv + float2(-texel.x, -texel.y)) + tex2D(tex0, uv + float2(texel.x, -texel.y)) +
+                            tex2D(tex0, uv + float2(-texel.x, texel.y)) + tex2D(tex0, uv + float2(texel.x, texel.y))) * 0.25;
+        return saturate(box * m[0]);
+    }
+    const float4 t = tex2D(tex0, i.uv0.xy);
+    if (mode == 0) {
+        return saturate(t * m[0]);
+    }
+    if (mode == 1) {
+        const float on = round(t.r * 255.0) > round(m[0].r * 255.0) ? 1.0 : 0.0;
+        return float4(on, on, on, 1.0);
+    }
+    if (mode == 4) {
+        return float4(t.a, t.a, t.a, t.a);
+    }
+    if (mode == 6) {
+        const float y = saturate(dot(t.rgb, float3(66.0, 129.0, 25.0) / 256.0) + 16.0 / 255.0);
+        return float4(y, y, y, 1.0);
+    }
+    return float4(m[1].rgb, saturate(m[1].a * t.a));
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

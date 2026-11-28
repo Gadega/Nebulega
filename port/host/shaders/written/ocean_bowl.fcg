@@ -1,0 +1,32 @@
+/* ocean_bowl.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+    float4 uv2 : TEXCOORD2;
+    float4 uv3 : TEXCOORD3;
+    float4 wpos : WPOS;
+};
+uniform float4 m[8];
+uniform float4 wscreen;
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, uniform sampler2D tex3 : TEXUNIT3) {
+    const float alpha = i.color.a * tex2D(tex3, i.uv1.zw).a;
+    if (round(alpha * 255.0) <= 0.0) {
+        discard;
+    }
+    float3 c = tex2D(tex0, i.uv0.xy).rgb * tex2D(tex0, i.uv0.zw).rgb * 0.5;
+    c += m[0].rgb * level_line(c.r * 255.0, m[0].a * 255.0);
+    if (m[7].z > 0.5) {
+        const float2 step = round(tex2D(tex2, i.uv1.xy).ab * 255.0) - 128.0;
+        const float2 screen = (wscreen.z > 0.5 ? float2(i.wpos.x * wscreen.x, 1.0 - i.wpos.y * wscreen.y) : (i.uv2.z != 0.0 ? i.uv2.xy / i.uv2.z : i.uv2.xy)) + step * m[7].xy;
+        c += tex2D(tex1, screen).rgb * m[1].rgb;
+    }
+    return float4(saturate(c), alpha);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, uniform sampler2D tex3 : TEXUNIT3, out float4 outColor : COLOR) { outColor = material_color(i, tex0, tex1, tex2, tex3); }

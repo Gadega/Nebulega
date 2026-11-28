@@ -1,0 +1,20 @@
+/* ocean_ring_pipe_inside.hlsl's pixel stage (tools/written_materials.py). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[9];
+
+float level_line(float value, float level) {
+    return saturate((0.5 - abs(value - level)) / max(abs(ddx(value)) + abs(ddy(value)), 0.001) + 0.5);
+}
+float3 native_fog(float3 c, float4 pos, float4 fog, float4 fog_color) { return c; } /* fog: not yet on the RSX */
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float2 step = round(tex2D(tex0, i.uv0.zw).ab * 255.0) - 128.0;
+    const float2 texel = i.uv0.xy * m[2].zw + step * m[2].x;
+    const float4 t = tex2D(tex0, texel / m[2].zw);
+    return saturate(float4(lerp(m[0].rgb, m[1].rgb, t.rgb), t.a * t.a) * 4.0);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

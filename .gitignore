@@ -1,0 +1,16 @@
+build-ps3/
+build-ps3-cpu/
+build-ps3-trace/
+build-be/
+target/
+*.o
+*.self
+*.pkg
+port/tools/cgcomp/cgcomp
+port/tools/cgcomp/build/
+smg.log
+smg.prev.log
+*.rvz
+*.iso
+*.wbfs
+game.pak*

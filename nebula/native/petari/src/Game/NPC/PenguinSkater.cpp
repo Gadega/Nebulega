@@ -1,0 +1,457 @@
+#include "Game/NPC/PenguinSkater.hpp"
+#include "Game/LiveActor/LiveActorGroup.hpp"
+#include "Game/LiveActor/Nerve.hpp"
+#include "Game/NPC/NPCSupportRail.hpp"
+#include "Game/NPC/TalkDirector.hpp"
+#include "Game/Util/ActorCameraUtil.hpp"
+#include "Game/Util/ActorMovementUtil.hpp"
+#include "Game/Util/ActorSensorUtil.hpp"
+#include "Game/Util/ActorSwitchUtil.hpp"
+#include "Game/Util/DemoUtil.hpp"
+#include "Game/Util/PlacementUtil.hpp"
+#include "Game/Util/LiveActorUtil.hpp"
+#include "Game/Util/MathUtil.hpp"
+#include "Game/Util/MtxUtil.hpp"
+#include "Game/Util/NPCUtil.hpp"
+#include "Game/Util/ObjUtil.hpp"
+#include "Game/Util/PlayerUtil.hpp"
+#include "Game/Util/RailUtil.hpp"
+#include "Game/Util/ScreenUtil.hpp"
+#include "Game/Util/SoundUtil.hpp"
+#include <algorithm>
+#include "Game/Util/Tunable.hpp"
+#include "Game/System/LumaCore.hpp"
+
+// The numbers this file's functions give the game's motion and animation calls, as tunables: "<file>.<function>.<call>.<k>".
+NEBULA_TUNABLE_NAMED(f32, cNum_exeProvoke_isNearPlayer_1, "exeProvoke.isNearPlayer.1", 10000.0f);
+
+// The step counts of this file's functions, as tunables: "<file>.<function>.<k>".
+NEBULA_TUNABLE_NAMED(s32, cStep_exeCaught_1, "exeCaught.1", 20);
+
+namespace {
+    NEBULA_TUNABLE(f32, sProvokeRangeIn, 1000.0f);
+    NEBULA_TUNABLE(f32, sProvokeRangeOut, 2000.0f);
+    NEBULA_TUNABLE(f32, sSwitchRange, 3000.0f);
+    NEBULA_TUNABLE(f32, sAwaySpeed, 14.0f);
+    NEBULA_TUNABLE(f32, sSwitchSpeed, 10.0f);
+    NEBULA_TUNABLE(f32, sDemoSpeed, 18.0f);
+    NEBULA_TUNABLE(f32, sAwayAccele, 0.15f);
+    NEBULA_TUNABLE(f32, sAwayBrake, 0.2f);
+    NEBULA_TUNABLE(f32, sBlendRatio, 0.05f);
+    NEBULA_TUNABLE(f32, sSameDirection, 0.55f);
+    NEBULA_TUNABLE(f32, sSamePosition, 10.0f);
+    NEBULA_TUNABLE(s32, sMarioPoseBlendTime, 5);
+    NEBULA_TUNABLE(s32, sDemoSkateSeStartTiming, 33);
+};  // namespace
+
+namespace NrvPenguinSkater {
+    NEW_NERVE(PenguinSkaterNrvReaction, PenguinSkater, Reaction);
+    NEW_NERVE(PenguinSkaterNrvTalk, PenguinSkater, Talk);
+    NEW_NERVE(PenguinSkaterNrvWait, PenguinSkater, Wait);
+    NEW_NERVE(PenguinSkaterNrvDemo, PenguinSkater, Demo);
+    NEW_NERVE(PenguinSkaterNrvAway, PenguinSkater, Away);
+    NEW_NERVE(PenguinSkaterNrvTurn, PenguinSkater, Turn);
+    NEW_NERVE(PenguinSkaterNrvProvoke, PenguinSkater, Provoke);
+    NEW_NERVE(PenguinSkaterNrvCaught, PenguinSkater, Caught);
+    NEW_NERVE(PenguinSkaterNrvFadeOut, PenguinSkater, FadeOut);
+    NEW_NERVE(PenguinSkaterNrvFadeIn, PenguinSkater, FadeIn);
+    NEW_NERVE(PenguinSkaterNrvGiveUp, PenguinSkater, GiveUp);
+    NEW_NERVE(PenguinSkaterNrvSitDown, PenguinSkater, SitDown);
+    NEW_NERVE(PenguinSkaterNrvSwitch, PenguinSkater, Switch);
+};  // namespace NrvPenguinSkater
+
+PenguinSkater::PenguinSkater(const char* pName)
+    : NPCActor(pName), mCameraInfo(0), mCurrentRail(nullptr), mSwitchRail(nullptr), mRail(nullptr), mNumRails(0) {
+    lumacore::setClass(this, lumacore::kClassId< PenguinSkater >);
+    mMarioQuat.set< f32 >(0.0f, 0.0f, 0.0f, 1.0f);
+    mMarioPos.zero();
+}
+
+void PenguinSkater::init(const TableIter& rIter) {
+    NPCActorCaps caps("PenguinSkater");
+    caps.setDefault();
+    caps.mWaitNerve = GET_NERVE(PenguinSkater, PenguinSkaterNrvWait);
+    caps.mObjectName = "Penguin";
+    if (MR::isConnectedWithRail(rIter)) {
+        caps.mRailRider = true;
+        MR::initMultiActorCamera(this, rIter, &mCameraInfo, "開始");
+        MR::initMultiActorCamera(this, rIter, &mCameraInfo, "終了");
+        MR::joinToGroupArray(this, rIter, nullptr, 32);
+    } else {
+        caps.mWaitNerve = GET_NERVE(PenguinSkater, PenguinSkaterNrvTalk);
+    }
+    initialize(rIter, caps);
+    setDefaults();
+    mParam.setMoveAction("Wait", "Turn");
+    mParam.setTalkAction("Talk", "TalkTurn");
+    MR::startBrk(this, "ColorChange");
+    MR::setBrkFrameAndStop(this, 0.0f);
+    MR::offRootNodeAutomatic(mMsgCtrl);
+    MR::useStageSwitchWriteA(this, rIter);
+}
+
+void PenguinSkater::initAfterPlacement() {
+    if (MR::isExistRail(this)) {
+        LiveActorGroup* group = MR::getGroupFromArray(this);
+
+        for (s32 i = 0; i < group->getObjNum(); i++) {
+            LiveActor* actor = group->getActor(i);
+
+            if (MR::isLoopRail(actor)) {
+                if (actor == this) {
+                    mCurrentRail = static_cast< NPCSupportRail* >(actor);
+                } else {
+                    mSwitchRail = static_cast< NPCSupportRail* >(actor);
+                }
+            } else {
+                mSwitchRails.at(mNumRails++) = static_cast< NPCSupportRail* >(actor);
+            }
+        }
+        mRail = mCurrentRail;
+        MR::followRailPoseOnGround(this, mCurrentRail, 1.0f);
+    }
+}
+
+bool PenguinSkater::isAttackable() const {
+    return (isNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvAway)) || isNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvTurn)) ||
+            isNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvSwitch)));
+}
+
+bool PenguinSkater::receiveMsgPlayerAttack(u32 msg, HitSensor* pSender, HitSensor* pReceiver) {
+    if (MR::isMsgPlayerSpinAttack(msg)) {
+        if (isAttackable()) {
+            MR::tryRumblePadStrong(this, PLAYER_1);
+            setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvCaught));
+        }
+    }
+
+    return NPCActor::receiveMsgPlayerAttack(msg, pSender, pReceiver);
+}
+
+void PenguinSkater::attackSensor(HitSensor* pSender, HitSensor* pReceiver) {
+    if (MR::isSensorPlayer(pReceiver)) {
+        if (isAttackable()) {
+            MR::tryRumblePadStrong(this, PLAYER_1);
+            setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvCaught));
+        }
+    }
+    NPCActor::attackSensor(pSender, pReceiver);
+}
+
+f32 PenguinSkater::calcLead() const {
+    Vec3f playerRailPos;
+    f32 playerRailCoord = MR::calcRailPosNearestPlayer(&playerRailPos, mRail);
+    f32 coord = MR::getRailCoord(mRail);
+    f32 length = MR::getRailTotalLength(mRail);
+
+    f32 half = length / 2;
+    f32 diff = MR::abs(coord - playerRailCoord);
+    bool ahead = coord > playerRailCoord;
+
+    if (MR::isRailGoingToEnd(mRail)) {
+        if ((ahead && diff > half) || (!ahead && diff < half)) {
+            diff *= -1;
+        }
+    } else {
+        if ((ahead && diff < half) || (!ahead && diff > half)) {
+            diff *= -1;
+        }
+    }
+
+    return diff;
+}
+
+void PenguinSkater::moveRail(f32 speed, f32 blendRate) {
+    MR::adjustmentRailCoordSpeed(mRail, speed, ::sAwayAccele);
+    mCrossPoint = MR::moveCoordAndFollowTransAndCheckPassPointNo(mRail);
+    MR::followRailPoseOnGround(this, mRail, blendRate);
+}
+
+void PenguinSkater::stopRail(f32 blendRate) {
+    MR::adjustmentRailCoordSpeed(mRail, 0.0f, ::sAwayBrake);
+    mCrossPoint = MR::moveCoordAndFollowTransAndCheckPassPointNo(mRail);
+    MR::followRailPoseOnGround(this, mRail, blendRate);
+}
+
+bool PenguinSkater::inProvokeRangeIn(f32 dist) const {
+    f32 absDist = MR::abs(dist);
+    return (MR::abs((MR::getRailTotalLength(mRail) / 2) - absDist) < ::sProvokeRangeIn);
+}
+
+bool PenguinSkater::inProvokeRangeOut(f32 dist) const {
+    f32 absDist = MR::abs(dist);
+    return (MR::abs((MR::getRailTotalLength(mRail) / 2) - absDist) < ::sProvokeRangeOut);
+}
+
+bool PenguinSkater::inSwitchRange(f32 dist) const {
+    if (MR::abs(dist) > ::sSwitchRange) {
+        return false;
+    }
+    return mCrossPoint != -1;
+}
+
+bool PenguinSkater::trySwitchRail() {
+    Vec3f crossPos;
+    Vec3f pos, dir;
+
+    f32 speed = MR::getRailCoordSpeed(mRail);
+    Vec3f railDir = MR::getRailDirection(mRail);
+
+    MR::calcRailPointPos(&crossPos, mRail, mCrossPoint);
+
+    for (s32 idx = 0; idx < mNumRails; idx++) {
+        NPCSupportRail* rail = mSwitchRails[idx];
+
+        MR::calcRailStartPointPos(&pos, rail);
+        MR::calcRailStartPointDirection(&dir, rail);
+
+        if ((crossPos - pos).length() < ::sSamePosition && railDir.dot(dir) > ::sSameDirection) {
+            MR::setRailDirectionToEnd(rail);
+            MR::setRailCoord(rail, 0.0f);
+            MR::setRailCoordSpeed(rail, speed);
+            mRail = rail;
+            return true;
+        }
+
+        MR::calcRailEndPointPos(&pos, rail);
+        MR::calcRailEndPointDirection(&dir, rail);
+
+        if ((crossPos - pos).length() < ::sSamePosition && railDir.dot(dir) < -::sSameDirection) {
+            MR::setRailDirectionToStart(rail);
+            MR::setRailCoord(rail, MR::getRailTotalLength(rail));
+            MR::setRailCoordSpeed(rail, speed);
+            mRail = rail;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void PenguinSkater::endSwitchRail() {
+    f32 speed = MR::getRailCoordSpeed(mRail);
+
+    mRail = mSwitchRail;
+    std::swap(mCurrentRail, mSwitchRail);
+
+    MR::setRailCoordSpeed(mCurrentRail, speed);
+    MR::moveCoordToNearestPos(mRail, mPosition);
+}
+
+void PenguinSkater::setCaughtStartMarioPose() {
+    Pos3f baseMtx;
+    baseMtx.set(MR::getPlayerDemoActor()->getBaseMtx());
+    baseMtx.getQuat(mMarioQuat);
+    baseMtx.getTrans(mMarioPos);
+}
+
+void PenguinSkater::blendBaseMatrixToMario(f32 blendRate) const {
+    Mtx34f baseMtx;
+    if (blendRate >= 1.0f) {
+        baseMtx.set(getBaseMtx());
+        MR::setPlayerBaseMtx(baseMtx);
+    } else {
+        baseMtx.identity();
+        MR::blendMtx(MR::getPlayerBaseMtx(), getBaseMtx(), blendRate, baseMtx);
+        MR::setPlayerBaseMtx(baseMtx);
+    }
+}
+
+void PenguinSkater::exeReaction() {
+    if (mIsTrampledStart) {
+        MR::startSound(this, "SE_SM_PENGUIN_TRAMPLED");
+        MR::startSound(this, "SE_SV_PENGUIN_S_TRAMPLED");
+    }
+    if (isPointingSe()) {
+        MR::startSound(this, "SE_SV_PENGUIN_S_POINTED_2P");
+        MR::startPointerHitSound();
+    }
+    if (mIsSpinAttackedStart) {
+        MR::startSound(this, "SE_SV_PENGUIN_S_SPIN_HIT");
+    }
+    if (mIsReactionStart) {
+        MR::startSound(this, "SE_SV_PENGUIN_S_STAR_PIECE");
+    }
+    if (MR::tryStartReactionAndPopNerve(this)) {
+        return;
+    }
+}
+
+void PenguinSkater::exeWait() {
+    if (MR::tryStartReaction(this)) {
+        pushNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvReaction));
+    } else if (MR::tryTalkNearPlayerAtEndAndStartTalkAction(this)) {
+        MR::invalidateClipping(this);
+        MR::tryStartDemo(this, "ペンギンスケート開始");
+        MR::startMultiActorCameraTargetSelf(this, mCameraInfo, "開始");
+        MR::forwardNode(mMsgCtrl);
+        Vec3f pos;
+        MR::calcRailStartPointDirection(&pos, mRail);
+        if ((*MR::getPlayerPos() - mPosition).dot(pos) > 0.0f) {
+            MR::reverseRailDirection(mCurrentRail);
+            MR::reverseRailDirection(mSwitchRail);
+        }
+
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvDemo));
+    }
+}
+
+void PenguinSkater::exeDemo() {
+    if (MR::isFirstStep(this)) {
+        MR::tryStartAction(this, "IceSwimStart");
+    }
+    if (MR::isBckOneTimeAndStopped(this)) {
+        MR::tryStartAction(this, "IceSwim");
+    }
+    if (MR::isStep(this, ::sDemoSkateSeStartTiming)) {
+        MR::startSound(this, "SE_SM_PENGUIN_SKATE_START");
+    }
+    if (MR::isGreaterEqualStep(this, ::sDemoSkateSeStartTiming)) {
+        MR::startLevelSound(this, "SE_SM_LV_PENGUIN_SKATE");
+    }
+    moveRail(::sDemoSpeed, ::sBlendRatio);
+    if (inProvokeRangeIn(calcLead())) {
+        MR::endMultiActorCamera(this, mCameraInfo, "開始", false);
+        MR::endDemo(this, "ペンギンスケート開始");
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvAway));
+    }
+}
+
+void PenguinSkater::exeAway() {
+    if (MR::isFirstStep(this)) {
+        MR::tryStartAction(this, "IceSwim");
+    }
+    MR::startLevelSound(this, "SE_SM_LV_PENGUIN_SKATE");
+    moveRail(::sAwaySpeed, ::sBlendRatio);
+    f32 lead = calcLead();
+    if (lead < 0.0f) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvTurn));
+    } else if (inSwitchRange(lead) && trySwitchRail()) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvSwitch));
+    } else if (inProvokeRangeIn(lead)) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvProvoke));
+    }
+}
+
+void PenguinSkater::exeTurn() {
+    if (MR::isFirstStep(this)) {
+        MR::tryStartAction(this, "IceSwimTurn");
+    }
+    if (MR::isBckOneTimeAndStopped(this)) {
+        MR::tryStartAction(this, "IceSwim");
+    }
+    stopRail(1.0f);
+    if (MR::isNearZero(MR::getRailCoordSpeed(mRail))) {
+        MR::reverseRailDirection(mCurrentRail);
+        MR::reverseRailDirection(mSwitchRail);
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvAway));
+    }
+}
+
+void PenguinSkater::exeSwitch() {
+    MR::startLevelSound(this, "SE_SM_LV_PENGUIN_SKATE");
+    moveRail(::sSwitchSpeed, ::sBlendRatio);
+    if (MR::isRailReachedGoal(mRail)) {
+        endSwitchRail();
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvAway));
+    }
+}
+
+void PenguinSkater::exeProvoke() {
+    if (!MR::isNearZero(MR::getRailCoordSpeed(mRail))) {
+        stopRail(1.0f);
+    } else {
+        MR::tryStartBck(this, "Congratulate1");
+        if (MR::isNearPlayer(mMsgCtrl, cNum_exeProvoke_isNearPlayer_1)) {
+            MR::tryTalkForce(mMsgCtrl);
+            turnToPlayer();
+        }
+        f32 lead = calcLead();
+        if (!inProvokeRangeOut(lead)) {
+            if (lead < 0.0f) {
+                MR::reverseRailDirection(mCurrentRail);
+                MR::reverseRailDirection(mSwitchRail);
+            }
+            setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvAway));
+            MR::startSound(this, "SE_SM_PENGUIN_SKATE_START");
+        }
+    }
+}
+
+void PenguinSkater::exeCaught() {
+    if (MR::isFirstStep(this)) {
+        MR::tryStartDemoMarioPuppetable(this, "捕まり");
+        MR::startMultiActorCameraTargetPlayer(this, mCameraInfo, "終了");
+        MR::startAction(this, "Caught");
+        MR::startBckPlayer("TossStart");
+        MR::startSound(this, "SE_SM_PENGUIN_CAUGHT");
+        MR::zeroVelocity(this);
+        setCaughtStartMarioPose();
+    }
+    if (MR::isStep(this, cStep_exeCaught_1)) {
+        MR::startSound(this, "SE_SV_PENGUIN_S_CAUGHT");
+        MR::startSystemSE("SE_SY_TOTAL_COMPLETE");
+    }
+    blendBaseMatrixToMario(MR::calcNerveRate(this, ::sMarioPoseBlendTime));
+    if (MR::isActionEnd(this)) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvFadeOut));
+        MR::startBckPlayer("TossWait");
+    }
+}
+
+void PenguinSkater::exeFadeOut() {
+    if (MR::isFirstStep(this)) {
+        Pos3f pos;
+        pos.set(getBaseMtx());
+        MR::setPlayerBaseMtx(pos);
+        MR::startAction(this, "CaughtWait");
+        MR::closeWipeCircle();
+    }
+    if (!MR::isWipeActive()) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvFadeIn));
+    }
+}
+
+void PenguinSkater::exeFadeIn() {
+    if (MR::isFirstStep(this)) {
+        Pos3f pos;
+        MR::findNamePos("マリオ移動後", pos);
+        MR::setNPCActorPos(this, "ペンギン移動後");
+        MR::setPlayerPosOnGroundAndWait("マリオ移動後");
+        MR::endMultiActorCamera(this, mCameraInfo, "終了", false);
+        MR::endDemo(this, "捕まり");
+        MR::startTalkingSequence(this);
+        MR::startNPCTalkCamera(getMsgCtrl(), getBaseMtx(), pos, 1.0f, 0);
+        MR::forwardNode(getMsgCtrl());
+        MR::startBckPlayer("Watch");
+        MR::openWipeCircle();
+        mParam.setMoveTalkNoTurnAction("SitDown", "SitDownTalk");
+    }
+    MR::tryStartTurnAction(this);
+    if (!MR::isWipeActive()) {
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvGiveUp));
+    }
+}
+
+void PenguinSkater::exeGiveUp() {
+    if (MR::isFirstStep(this)) {
+        MR::endTalkingSequence(this);
+    }
+    if (MR::tryTalkForceAtEndAndStartTalkAction(this)) {
+        MR::endNPCTalkCamera(false);
+        MR::forwardNode(mMsgCtrl);
+        MR::onSwitchA(this);
+        MR::validateClipping(this);
+        setNerve(GET_NERVE(PenguinSkater, PenguinSkaterNrvSitDown));
+    }
+}
+
+void PenguinSkater::exeSitDown() {
+    MR::tryTalkNearPlayerAndStartTalkAction(this);
+}
+
+void PenguinSkater::exeTalk() {
+    if (!MR::tryStartReactionAndPushNerve(this, GET_NERVE(PenguinSkater, PenguinSkaterNrvReaction))) {
+        MR::tryTalkNearPlayerAndStartTalkAction(this);
+    }
+}

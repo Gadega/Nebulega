@@ -1,0 +1,18 @@
+// font_text.hlsl for the RSX: the glyph sheet mapped between two colours (m[0], m[1]) times the vertex colour; m[2].x an
+// intensity font (the vertex colour at the sheet's alpha), m[2].y a distance-field sheet's range in texels, made coverage
+// over one screen pixel (sheet: the texture's size in texels).
+void main(float4 color : COLOR0, float4 uv : TEXCOORD0, uniform sampler2D image : TEXUNIT0, uniform float4 m[3],
+          uniform float4 sheet, out float4 outColor : COLOR) {
+    float4 t = tex2D(image, uv.xy);
+    if (m[2].y != 0.0) {
+        const float2 st = uv.xy * sheet.xy;
+        const float2 w = abs(ddx(st)) + abs(ddy(st));
+        const float texels = max(max(w.x, w.y), 0.0625);
+        t = saturate((t - 0.5) * (m[2].y / texels) + 0.5);
+    }
+    if (m[2].x != 0.0) {
+        outColor = float4(color.rgb, t.a * color.a);
+    } else {
+        outColor = lerp(m[0], m[1], t) * color;
+    }
+}

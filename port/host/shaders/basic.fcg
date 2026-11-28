@@ -1,0 +1,5 @@
+// The texture (a white one when the draw has none) times the vertex colour.
+void main(float4 color : COLOR0, float4 uv : TEXCOORD0, uniform sampler2D image : TEXUNIT0,
+          out float4 outColor : COLOR) {
+    outColor = tex2D(image, uv.xy) * color;
+}

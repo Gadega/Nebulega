@@ -65,10 +65,15 @@ def main():
     header = struct.pack('>8sII', b'SMGPROG1', len(entries), 0)
     at = len(header) + 40 * len(entries)
     table, blobs = [], []
+    placed = {}  # identical programs (the aliases among them) share one copy
     for pid, layout, blob in entries:
+        if blob in placed:
+            table.append(struct.pack('>QII', pid, placed[blob], len(blob)) + layout)
+            continue
         at = (at + 15) & ~15
         table.append(struct.pack('>QII', pid, at, len(blob)) + layout)
         blobs.append((at, blob))
+        placed[blob] = at
         at += len(blob)
     data = bytearray(header + b''.join(table))
     for offset, blob in blobs:

@@ -1,39 +1,37 @@
 # Roadmap
 
-What is planned after 0.2.0-alpha, most important first.
+What is planned after 0.3.0-alpha, most important first.
 
-## A locked 60 fps
+## A locked 60 fps everywhere
 
-The measurements behind this are in the logs: in the busiest views the game thread needs ~16 ms and the render
-thread ~15 ms a frame, on one shared core.
+0.3.0 holds 60 fps at 1080p almost everywhere. What is left:
 
-- **Animation on the SPUs:** every animated model's pose computed by the SPUs in parallel at the start of a frame,
-  instead of on the main processor one model at a time (~5 ms a frame in Honeyhive).
-- **Recorded draw commands:** each static model's RSX commands recorded once and replayed with only its position
-  updated, as the Wii does with display lists (~12 µs a draw today).
-- **The remaining per-vertex work on the main processor** moved to the SPUs or the RSX.
-- **No preparation during play:** everything a galaxy needs ready before its first frame, for steady frame times.
-- **A small frame buffer** (one frame queued) to absorb the occasional slow frame.
-- **1080p made stable** (video memory use reduced).
+- **Bowser's Galaxy Reactor boss:** skip the objects hidden behind the arena (occlusion culling), or build the
+  frame's draw list on the SPUs.
+- **Sea Slide, Bonefin and Loopdeeswoop:** the last RSX-heavy water and particle moments.
+- **No preparation during play:** everything a galaxy needs ready before its first frame, for steady frame times
+  (Freezeflame's first effects, stage starts).
+
+## HD texture pack
+
+- We are researching whether the **HD texture pack** mod for Super Mario Galaxy can work with Nebulega (memory and
+  video memory are the limits to work out on the PS3).
 
 ## Graphics
 
-- Crystal refraction without the blocky look; Peach's Castle windows and the star pole drawn right (textures placed
-  from the world position: the port does not give the RSX the game's world matrices yet).
-- Galaxy skies and space backgrounds as on the Wii.
-- No black or frozen picture after the XMB or a system pop-up at 1080p (fixed at 720p in 0.2.0).
-- Glow (bloom) passes.
-- Matter Splatter's background in every frame.
-- Distant scenery in Gusty Garden and other galaxies.
+- Crystals as on the Wii.
+- The star pole in Peach's Castle Garden.
+- Reflections on transparent objects (Rolling Gizmo's ball and others).
+- Matter Splatter's revealed path in every frame.
 - The Good Egg horizon line.
-- Ice and crystal reflections matching the original; no flicker on transparent objects.
-- Grass fur and the remaining effects that need RSX shaders.
+- Grass and bee fur, and the remaining effects that need RSX shaders.
 
 ## Install and quality of life
 
 - **NTFS USB drives** read by the setup screen (no splitting needed).
 - Saving without the black moment, and saves changed in the XMB noticed without deleting `save_mirror.bin`.
 - Smoother cutscenes (picture decoding off the main processor).
+- The Ray's twist shown on screen (left stick).
 - Converter builds for **macOS and Linux**, with a simple window.
 - **Animated save icons** (the file's character head turning, as on the file select screen).
 - More game versions tested (Europe, Japan, Korea).
@@ -41,4 +39,4 @@ thread ~15 ms a frame, on one shared core.
 ## Later
 
 - Mii faces drawn for save icons.
-- Texture-pack and mod support as Nebula has on PC.
+- Wider mod support as Nebula has on PC.

@@ -287,6 +287,8 @@ const char* CParser::ParseRegSwizzle(const char *token,struct nvfx_src *reg)
 					reg->swz[k] = NVFX_SWZ_Z;
 				else if(*token=='w')
 					reg->swz[k] = NVFX_SWZ_W;
+				else
+					break; /* 2026-12-30: "|R2.z|" read the closing bar as a component (swizzle zxxx, not zzzz) */
 			}
 			if(k && k<4) {
 				u8 lastswz = reg->swz[k - 1];

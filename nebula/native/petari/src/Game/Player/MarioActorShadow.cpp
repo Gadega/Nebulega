@@ -550,46 +550,56 @@ void MarioActor::calcViewFootPrint() {
     }
 }
 
+#ifdef NEBULA_PS3
+/* host session.c (opt sessionanims 1): which way drawSilhouette went, counted per reason (the wall slide's hidden body,
+   Sweet Sweet 2026-12-29: no behind-mark draw in the frame). */
+extern "C" void nebula_ps3_silhouette(int reason) __attribute__((weak));
+#define SIL_NOTE(r) do { if (nebula_ps3_silhouette) nebula_ps3_silhouette(r); } while (0)
+#else
+#define SIL_NOTE(r) do { } while (0)
+#endif
 void MarioActor::drawSilhouette() const {
     bool hidden = isAllHidden();
     if (hidden) {
+        SIL_NOTE(1);
         return;
     }
 
     if (mMario->isStatusActive(MarioStatus_Sukekiyo)) {
-        return;
+        SIL_NOTE(2); return;
     }
 
     if (mMario->isStatusActive(MarioStatus_Bury)) {
         if (!MR::isExistMapCollision(mCamPos, mPosition - mCamPos)) {
-            return;
+            SIL_NOTE(3); return;
         }
 
         if (!MR::isExistMapCollision(mCamPos, mHeadPos - mCamPos)) {
-            return;
+            SIL_NOTE(4); return;
         }
     }
 
     if (mMario->mSinkTimer) {
-        return;
+        SIL_NOTE(5); return;
     }
 
     if (mPlayerMode == PlayerMode_Teresa) {
-        return;
+        SIL_NOTE(6); return;
     }
 
     if (mMario->isStatusActive(MarioStatus_FpView) && mFpViewHidden) {
-        return;
+        SIL_NOTE(7); return;
     }
 
     if (mInDemo) {
-        return;
+        SIL_NOTE(8); return;
     }
 
     if (mInRush) {
-        return;
+        SIL_NOTE(9); return;
     }
 
+    SIL_NOTE(0);
     PlayerModel* pModel = getSimpleModel();
     pModel->setDrawView(1);
     pModel->mDrawPasses = PlayerModel::Pass_BehindMark;

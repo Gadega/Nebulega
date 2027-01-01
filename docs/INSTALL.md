@@ -3,8 +3,8 @@
 You need:
 
 - A PS3 that runs homebrew (**HEN** or **CFW**).
-- Your own **Super Mario Galaxy (USA, RMGE01)** disc image, dumped from your own disc (`.rvz`, `.iso` or another
-  format Dolphin's tools read).
+- Your own **Super Mario Galaxy (USA, RMGE01)** disc image, dumped from your own disc: `.iso`, `.rvz` or
+  `.wbfs` (a single `.wbfs` file; join a split `.wbfs` + `.wbf1` pair into one first).
 - A Windows PC (macOS and Linux: see [Building from source](BUILDING.md) for the converter).
 - About **9 GB** free on the PC while converting, and **5 GB** free on the PS3's hard drive.
 - Either an **FTP connection** to the PS3 (recommended) or a **FAT32 USB drive** of at least 5 GB.
@@ -87,6 +87,8 @@ the files are there. The screen shows itself at 1080p when the TV takes it and f
 
 The port's own **Settings** menu holds sound, resolution, frame rate, shake-to-spin sensitivity, rumble and stick
 sensitivity, and the experimental **PS Move** mode (the Move as the Wii Remote, the DualShock 3 as the Nunchuk).
+The game starts at 1080p when the TV takes it. The **Performance overlay** (frame times in the corner) is off by
+default; turn it on in the same menu, next to the resolution, if you want to see it.
 
 ## Problems?
 

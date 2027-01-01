@@ -69,6 +69,7 @@ BossKameckBattleDemo::BossKameckBattleDemo(BossKameck* pBoss, const TableIter& r
 }
 
 void BossKameckBattleDemo::init() {
+    MR::prefetchStageBGM("MBGM_BOSS_04");  // the boss music read ahead (MR::prefetchStageBGM)
     initNerve(GET_NERVE(BossKamecBattleDemo, BossKameckBattleDemoNrvAppearVs1));
 }
 

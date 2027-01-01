@@ -353,11 +353,45 @@ void XanimePlayer::updateBeforeMovement() {
     }
 }
 
+#if defined(NEBULA_PS3)
+void XanimePlayer::ps3Ahead() const {
+    if (mCore == nullptr || mFrameCtrl == nullptr) {
+        return;
+    }
+
+    // The frame calcAnm will give the clips in the animation step to come, worked out the same way: an SPU samples
+    // them meanwhile. A clip read at another frame after all is sampled then, as before.
+    f32 currentFrame;
+    if (mFrameCtrl->checkState(1) != 0) {
+        currentFrame = mFrameCtrl->getEnd();
+    } else if (mHasPrevFrame) {
+        currentFrame = mPrevFrame;
+    } else {
+        currentFrame = mFrameCtrl->getFrame();
+    }
+
+    f32 frameRatio = mCore->mFrameRatio;
+    if (mCurrentAnimation != nullptr && mCurrentAnimation->mBcks[0] != nullptr) {
+        s32 maxFrame = mCurrentAnimation->mBcks[0]->getFrameMax();
+        if (maxFrame == 0) {
+            maxFrame = 1;
+        }
+
+        frameRatio = currentFrame / maxFrame;
+    }
+
+    mCore->ps3Ahead(frameRatio);
+}
+#endif
+
 void XanimePlayer::updateAfterMovement() {
     prepareAnimation(mPendingAnimation);
     mPendingAnimation = nullptr;
 
     if (!mIsStarted) {
+#if defined(NEBULA_PS3)
+        ps3Ahead();  // a pose that stands still is read every frame all the same
+#endif
         return;
     }
 
@@ -382,6 +416,9 @@ void XanimePlayer::updateAfterMovement() {
 
     mCore->mInterpoleRatio = mInterpoleRatio;
     mCore->mPoseBlendRatio = mPoseBlendRatio;
+#if defined(NEBULA_PS3)
+    ps3Ahead();
+#endif
 }
 
 // Moves mInterpoleRatio 1/frames-left of the way to 1 while the animation plays.

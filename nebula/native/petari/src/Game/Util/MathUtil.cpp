@@ -47,6 +47,13 @@ namespace MR {
         return Angle::acosRadian(x);
     }
 
+#if defined(NEBULA_PS3)
+    // The game's generator's seed, for loops that take many numbers at once (SnowFloor::control on the PS3).
+    u32* ps3RandomSeed() {
+        return &SingletonHolder< GameSystem >::get()->mObjHolder->mRandom.mSeed;
+    }
+#endif
+
     f32 getRandom() {
         u32 rand = SingletonHolder< GameSystem >::get()->mObjHolder->mRandom.rand();
         u32 value = (rand >> 9) | 0x3F800000;

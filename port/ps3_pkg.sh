@@ -16,6 +16,9 @@ make_self_npdrm $W/app.elf $W/pkg/USRDIR/EBOOT.BIN $CID >/dev/null
 # The port's own compiled shaders (built from Nebula's, not game data): without them a fresh install draws everything on
 # the PPU (12 fps).
 cp "$(dirname "$0")/programs/programs.bin" "$(dirname "$0")/programs/vprograms.bin" $W/pkg/USRDIR/
+# The packs the host prefers (host.c host_programs_path / host_vprograms_path): constants folded, and the vertex programs
+# compiled with cgcomp's swizzle fix (the skies).
+cp "$(dirname "$0")/programs/programs3.bin" "$(dirname "$0")/programs/vprograms4.bin" "$(dirname "$0")/programs/vprograms5.bin" $W/pkg/USRDIR/
 sfo --title "$TITLE" --appid "$ID" -f $P/bin/sfo.xml $W/pkg/PARAM.SFO
 pkg --contentid $CID $W/pkg/ "$OUT" >/dev/null
 rm -rf $W

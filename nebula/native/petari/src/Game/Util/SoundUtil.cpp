@@ -675,6 +675,35 @@ namespace MR {
         startStageBGMFromStageName("Game", getCurrentStageName(), getCurrentScenarioNo());
     }
 
+    static const char* bossBGMName(s32 id) {
+        switch (id) {
+        case BossBgmID_01_A:
+            return "MBGM_BOSS_01_A";
+        case BossBgmID_01_B:
+            return "MBGM_BOSS_01_B";
+        case BossBgmID_02_A:
+            return "MBGM_BOSS_02_A";
+        case BossBgmID_02_B:
+            return "MBGM_BOSS_02_B";
+        case BossBgmID_03_A:
+            return "MBGM_BOSS_03_A";
+        case BossBgmID_03_B:
+            return "MBGM_BOSS_03_B";
+        case BossBgmID_05_A:
+            return "MBGM_BOSS_05_A";
+        case BossBgmID_05_B:
+            return "MBGM_BOSS_05_B";
+        }
+        return nullptr;
+    }
+
+    void prefetchBossBGM(s32 id) {
+        const char* const pName = bossBGMName(id);
+        if (pName != nullptr) {
+            prefetchStageBGM(pName);
+        }
+    }
+
     SoundHandle* startBossBGM(s32 id) {
         SoundHandle* pSoundHandle = nullptr;
 
@@ -748,3 +777,83 @@ namespace MR {
         return startStageBGM("MBGM_STAR_EXIST", 0);
     }
 };  // namespace MR
+
+#if NEBULA_PS3
+#include "Game/AudioLib/AudBgmSetting.hpp"
+#include "Game/Sound/SoundArchive.hpp"
+extern "C" void smg_log(const char*, ...);
+// The stage's music read ahead when a galaxy starts (host.c svc_game_stage): the host's reader thread reads its page of
+// JaiSeq while the intro plays, and the music's start finds it in. Read when the music started, a 1 MB page cost the
+// game thread 30-70 ms in play (Honeyhive, 13 s in). A multi-part BGM's sequence is its rhythm part; a streamed one
+// reads nothing here.
+// A sound's sequence read ahead (the stage's music, a boss's): a multi-part BGM's sequence is its rhythm part, a streamed one
+// reads nothing.
+static void prefetchSoundSeq(SoundID id, const char* pWhat) {
+    AudSystem* const system = AudSystem::get();
+    if (system == nullptr || system->mSoundArchive == nullptr || id.isAnonymous()) {
+        return;
+    }
+    u32 seq = static_cast< u32 >(id);
+    if ((seq & 0x10000) != 0) {
+        seq = AudBgmSetting::getSeqIdForMultiBgm((seq & 0xFEFEFFFF) & ~0x01010000u);
+    }
+    const bool streamed = SoundID(seq).getSectionID() == SoundID::SOUND_STREAM;
+    smg_log("[bgm-prefetch] %s: sound %08x, sequence %08x%s\n", pWhat, static_cast< u32 >(id), seq, streamed ? " (streamed: nothing to read)" : "");
+    if (!streamed) {
+        system->mSoundArchive->prefetchSeq(SoundID(seq));
+    }
+}
+
+// opt bgmnames 1 (host.c): each music name the game's code starts, its sound and JaiSeq sequence, once (which music read
+// the store in play: [seq] lines name only the sequence).
+extern "C" int gBgmNames;
+static void logBgmNames() {
+    static bool sDone;
+    if (gBgmNames == 0 || sDone) {
+        return;
+    }
+    sDone = true;
+    static const char* const cNames[] = {"BGM_APPEAR_HD_TOWER","BGM_APPEAR_PLANET","BGM_ASTRO_RETURN","BGM_CLEAR","BGM_FIRE_A","BGM_FIRE_B","BGM_FIRST_MORPH_A","BGM_FIRST_MORPH_B","BGM_FLYING_A","BGM_FLYING_B","BGM_GALAXY_COMPLETE","BGM_GAMEOVER","BGM_GRAND_STAR_GET","BGM_GRAND_STAR_GET_2","BGM_HIGH_SCORE","BGM_ICE_A","BGM_ICE_B","BGM_KOOPA_APPEAR","BGM_KOOPA_GRAND_STAR_1","BGM_KOOPA_GRAND_STAR_3","BGM_KOOPA_JR_APPEAR","BGM_MEET_TICO_ZOOM_OUT","BGM_MINIGAME_START","BGM_MISS","BGM_MUTEKI_A","BGM_MUTEKI_B","BGM_NEW_GALAXY","BGM_PINCH_1","BGM_PINCH_2","BGM_PINCH_3","BGM_RACE_LOSE","BGM_RACE_WIN","BGM_SENARIO_SEL","BGM_STAR_POW_GET","BGM_START_DEMO","BGM_TAMAKORO","BGM_TAMAKORO_2","MBGM_GALAXY_02_CHASE","MBGM_GALAXY_02_HURRY","MBGM_GALAXY_05","MBGM_GALAXY_15_HURRY","MBGM_GALAXY_24","MBGM_GALAXY_INTER","MBGM_KINOPIO_TANKEN_B","MBGM_RACE_01","MBGM_RACE_02","MBGM_STAR_EXIST","MBGM_STAR_EXIST_2"};
+    for (const char* pName : cNames) {
+        const SoundID id = AudSingletonHolder< AudSoundNameConverter >::get()->getSoundID(pName);
+        u32 seq = static_cast< u32 >(id);
+        if ((seq & 0x10000) != 0) {
+            seq = AudBgmSetting::getSeqIdForMultiBgm((seq & 0xFEFEFFFF) & ~0x01010000u);
+        }
+        smg_log("[bgm-name] %s: sound %08x, sequence %08x\n", pName, static_cast< u32 >(id), seq);
+    }
+}
+
+void MR::prefetchStageBGM(const char* pName) {
+    prefetchSoundSeq(AudSingletonHolder< AudSoundNameConverter >::get()->getSoundID(pName), pName);
+}
+
+void MR::prefetchStageBGMID(u32 soundId) {
+    prefetchSoundSeq(SoundID(soundId), "music change area");
+}
+
+extern "C" void nebula_prefetch_stage_bgm() {
+    logBgmNames();
+    AudSystem* const system = AudSystem::get();
+    if (system == nullptr || system->mSoundArchive == nullptr) {
+        return;
+    }
+    const SoundID id = AudStageBgmWrap::changeStageNameToSoundID("Game", MR::getCurrentStageName(), MR::getCurrentScenarioNo());
+    if (id.isAnonymous()) {
+        return;
+    }
+    u32 seq = static_cast< u32 >(id);
+    if ((seq & 0x10000) != 0) {
+        seq = AudBgmSetting::getSeqIdForMultiBgm((seq & 0xFEFEFFFF) & ~0x01010000u);
+    }
+    smg_log("[bgm-prefetch] %s scenario %d: sound %08x, sequence %08x%s\n", MR::getCurrentStageName(), MR::getCurrentScenarioNo(),
+            static_cast< u32 >(id), seq, SoundID(seq).getSectionID() == SoundID::SOUND_STREAM ? " (streamed: nothing to read)" : "");
+    if (SoundID(seq).getSectionID() == SoundID::SOUND_STREAM) {
+        return;
+    }
+    system->mSoundArchive->prefetchSeq(SoundID(seq));
+}
+#else
+void MR::prefetchStageBGM(const char*) {}
+void MR::prefetchStageBGMID(u32) {}
+#endif

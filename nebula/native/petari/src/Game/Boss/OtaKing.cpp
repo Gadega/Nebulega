@@ -182,6 +182,7 @@ OtaKing::OtaKing(const char* pName)
 }
 
 void OtaKing::init(const TableIter& rIter) {
+    MR::prefetchBossBGM(0);  // the boss music read ahead (MR::prefetchStageBGM)
     initMapToolInfo(rIter);
     initModel(rIter);
     MR::connectToSceneEnemy(this);

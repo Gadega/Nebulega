@@ -38,6 +38,8 @@ namespace GameAssets {
     NebulaArena* viewArena(const void* p);
     // Bytes of a lazy folder (NEBULA_LAZY_ARCHIVES) read in before they are used: AssetFolder::dataOf asks for each file's.
     void ensure(const void* p, u32 size);
+    // The same bytes read ahead (the PS3's reader thread) while the game goes on; ensure waits for them if still on the way.
+    void prefetch(const void* p, u32 size);
 
     // The archive held under pPath (letters in either case), or null; *ppArena, when asked, gets the arena holding it.
     // `game`: the game's own copy held apart from a mod's (getGameArchive).

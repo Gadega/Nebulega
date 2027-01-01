@@ -1,0 +1,13 @@
+// The game's 4 x 4 pixel selection box both ways at once (Nebula: game_bloom.hlsl BoxCS twice): for a box of b <= 3 texels
+// the weights (t/2, 1 - t, t/2) a side, t = (b - 1) / b, are four bilinear taps at (+-t, +-t) texels, exactly; m[0].xy the
+// taps' offset in texture coordinates. Then the selection: kept where the 8-bit value (BT.601 intensity when m[1].y is 1,
+// else the channel m[2].xyz) reaches the threshold m[1].x.
+struct V { float4 color : COLOR0; float4 uv0 : TEXCOORD0; };
+uniform float4 m[3];
+void main(V i, uniform sampler2D t0 : TEXUNIT0, out float4 o : COLOR) {
+    const float2 d = m[0].xy;
+    const float3 c = (tex2D(t0, i.uv0.xy - d).rgb + tex2D(t0, i.uv0.xy + float2(d.x, -d.y)).rgb +
+                      tex2D(t0, i.uv0.xy + float2(-d.x, d.y)).rgb + tex2D(t0, i.uv0.xy + d).rgb) * 0.25;
+    const float value = m[1].y * (dot(c, float3(66.0, 129.0, 25.0)) * (255.0 / 256.0) + 16.0) + dot(c, m[2].xyz) * 255.0;
+    o = float4(c * step(m[1].x + 0.5, value), 1.0);
+}

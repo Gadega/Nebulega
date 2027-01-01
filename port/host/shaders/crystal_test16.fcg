@@ -1,0 +1,13 @@
+/* Debug (opt crystaltest 16): small values to subtract from test 5's picture (the highlight adds): 14 uv1/4 (positive part),
+   15 -uv1/4 (negative part), 16 uv0/4. */
+#define MODE 16
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, out float4 outColor : COLOR) {
+#if MODE == 14
+ outColor=float4(saturate(i.uv1*0.25),1.0);
+#elif MODE == 15
+ outColor=float4(saturate(-i.uv1*0.25),1.0);
+#else
+ outColor=float4(saturate(i.uv0*0.25),0.0,1.0);
+#endif
+}

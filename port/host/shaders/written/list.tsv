@@ -14,7 +14,7 @@ mii_face	32	5	1	0	0	0
 mii_texture	33	3	1	0	1	1
 movie	38	1	1	0	1	1
 normal_map	37	18	2	0	0	0
-ocean_bowl	2	8	4	0	1	0
+ocean_bowl	2	8	4	0	1	1
 ocean_bowl_bloom	31	3	2	0	1	1
 ocean_ring	15	15	3	0	1	1
 ocean_ring_bloom	16	8	2	0	1	1

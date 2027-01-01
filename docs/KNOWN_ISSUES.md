@@ -1,62 +1,62 @@
-# Known issues (0.2.0-alpha)
+# Known issues (0.3.0-alpha)
 
 Everything below is known and tracked. When you report a problem, attach `USRDIR/smg.log` from the start where it
 happened (the previous start's is `smg.prev.log`).
 
 ## Graphics
 
-- **Crystals** (the Toads trapped in crystal in Peach's Castle Garden, and crystals elsewhere): their refraction of
-  what is behind them looks **pixelated / blocky**, and colours on some of their faces can shift as the camera moves.
-- **Peach's Castle windows** show one flat colour instead of their reflection.
+- **Crystals** (the Toads trapped in crystal in Peach's Castle Garden, and the crystals in Freezeflame, Gold Leaf,
+  Melty Molten and Bowser Jr.'s Airship Armada) still do not look as on the Wii.
 - **The pole with three stars** in Peach's Castle Garden looks wrong.
-- **Galaxy skies and space backgrounds** are inaccurate in many galaxies (wrong or missing parts of the backdrop).
-- **Title screen:** the planet below the logo shows with less cloud detail than on the Wii, and glow (bloom) effects
-  are not drawn anywhere yet.
-- **Matter Splatter Galaxy:** the background turns black in some frames and places (for example going down the green
-  pipe); most of the time it is right.
-- **Missing distant scenery:** in Gusty Garden and some other galaxies the sky shows but distant background objects
-  do not.
+- **Transparent objects' reflections** can look wrong from some angles (for example Rolling Gizmo's ball, whose star
+  inside is also too bright).
+- **Matter Splatter Galaxy:** in the first seconds after Mario is launched in, the path revealed by the drips may not
+  appear, and once it does it can look a bit off.
+- **Bigmouth Galaxy:** some underwater effects flash.
+- **Title screen:** the planet below the logo shows with less cloud detail than on the Wii.
 - **Good Egg Galaxy:** a thin horizontal line can show across the horizon.
 - **Honeyhive's waterfall** and some other water and screen effects are still approximations.
-- **Bubble Breeze's bubble** may still look opaque.
-- **Grass fur** (for example on Dino Piranha's planet) is not drawn yet.
+- **Fur** (grass fur, for example on Dino Piranha's planet, and the bees' fur) is not drawn yet.
+- **Bowser Jr.'s Lava Reactor:** the first seconds may draw some things wrong; it is fine after that.
+
+## Performance
+
+60 fps at 1080p holds almost everywhere. In a replay of a full play-through of all the galaxies, fewer than 1 picture
+in 1,000 stays on screen for an extra refresh. The places that still dip:
+
+- **Bowser's Galaxy Reactor**, during the boss fight: short drops when the whole arena is in view (the game draws
+  many hidden objects there).
+- **Sea Slide** underwater, and short moments in **Bonefin** and **Loopdeeswoop**.
+- The **flash when a launch star fires** in Dreadnought can cost a frame.
+- The **Magikoopa's spells** in Matter Splatter and Sand Spiral can cause a short drop.
+- **Freezeflame:** a short hitch the first time some effects show.
+- **Stage starts and warps** still take a moment while the galaxy is prepared (during the fade-in).
+
+## Gameplay
+
+- **Loopdeeloop (the Ray):** the tutorial's "twist the Remote" is done by pushing the **left stick fully** to the side;
+  nothing on screen says so.
 
 ## Display
 
-- **At 1080p, a black or frozen picture after the XMB or a system notification.** When the output resolution differs
-  from the internal one (1080p output, or the setup screen, which shows itself at 1080p), opening the XMB or a system
-  pop-up such as "the battery for controller 1 is low" can leave the picture frozen or black while the game keeps
-  running. **At 720p (the default) this is fixed.** Use 720p until it is fixed for 1080p too.
-- **1080p is experimental** in general: it uses far more video memory, and text, textures or resolution switches
-  can fail.
+- If the picture ever stays black or frozen after the XMB or a system pop-up, please report it with `smg.log`.
 
 ## Cutscenes
 
-- Cutscenes now play with their sound, but in busy moments some pictures are skipped (each takes ~10 ms to decode
-  on the main processor), so motion is not always smooth.
+- Cutscenes play with their sound, but in busy moments some pictures are skipped (each takes ~10 ms to decode on the
+  main processor), so motion is not always smooth.
 
 ## Saves
 
 - **Saving makes the screen go black for a moment.** The PS3's save system takes the screen while it writes.
-- **The first start after installing this version** reads every save from the PS3 once (a black screen of up to
-  ~10 seconds before the title). Later starts read the port's own copy of the saves (`USRDIR/save_mirror.bin`) and
-  reach the title at once.
 - **Saves changed outside the game are not noticed.** If you delete, copy or restore a Super Mario Galaxy save in
   the XMB's Saved Data, delete `USRDIR/save_mirror.bin` too, so the next start reads the PS3 saves again.
 - A game file using a **Mii** as its icon gets the game's icon in the Saved Data list (Mii faces are not drawn).
 
-## Performance
-
-- **Busy scenes drop to 40-50 fps.** The game's own work and the port's rendering share the PS3's main processor
-  core, and together they need more than one frame in big views (Honeyhive's opening view, Freezeflame, Gusty
-  Garden). Quieter places hold 60. This is the main work for the next versions (see the [roadmap](ROADMAP.md)).
-- **Uneven frame times.** Even where the average is 60, some frames take longer, which shows as small stutters.
-- **The first seconds after a warp are slower** while the galaxy's textures and models are prepared for the RSX.
-
 ## Memory
 
-- The PS3 has about 210 MB for the game; the largest galaxies come close to it. Warping between many big galaxies in
-  one session has run out of memory in testing (the game then exits to the XMB with a message in the log).
+- The PS3 has about 210 MB for the game; the largest galaxies come close to it. A very long session with many warps
+  between big galaxies may still run out of memory (the game then exits to the XMB with a message in the log).
 
 ## Install
 

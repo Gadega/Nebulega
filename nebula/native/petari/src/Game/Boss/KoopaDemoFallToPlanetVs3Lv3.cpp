@@ -34,6 +34,7 @@ KoopaDemoFallToPlanetVs3Lv3::KoopaDemoFallToPlanetVs3Lv3(Koopa* pKoopa) : ActorS
 }
 
 void KoopaDemoFallToPlanetVs3Lv3::init() {
+    MR::prefetchStageBGM("MBGM_BOSS_KOOPA_FINAL");  // the boss music read ahead (MR::prefetchStageBGM)
     KoopaFunction::initKoopaCamera(mHost, "惑星Ｌｖ３内側を落下");
     KoopaFunction::initKoopaAnimCamera(mHost, "DemoKoopaFallSun");
     initNerve(GET_NERVE(KoopaDemoFallToPlanetVs3Lv3, KoopaDemoFallToPlanetVs3Lv3NrvWaitFallDemo));

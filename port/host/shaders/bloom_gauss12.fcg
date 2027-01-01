@@ -1,0 +1,20 @@
+// A normalised Gaussian along one axis as 12 bilinear pairs (Nebula: game_bloom.hlsl gaussian; render_rsx.c bloom_gauss_rows):
+// m[0] = (step x, step y, scale, the centre's weight), m[1..6] = pairs (offset, weight, offset, weight). One program per
+// pair count: the RSX runs every tap of a program, used or not (16 pairs everywhere cost 10 ms a frame at 1080p).
+struct V { float4 color : COLOR0; float4 uv0 : TEXCOORD0; };
+uniform float4 m[7];
+float3 pair(sampler2D t, float2 uv, float2 s, float off, float w) {
+    return (tex2D(t, uv + s * off).rgb + tex2D(t, uv - s * off).rgb) * w;
+}
+void main(V i, uniform sampler2D t0 : TEXUNIT0, out float4 o : COLOR) {
+    const float2 uv = i.uv0.xy;
+    const float2 s = m[0].xy;
+    float3 c = tex2D(t0, uv).rgb * m[0].w;
+    c += pair(t0, uv, s, m[1].x, m[1].y) + pair(t0, uv, s, m[1].z, m[1].w);
+    c += pair(t0, uv, s, m[2].x, m[2].y) + pair(t0, uv, s, m[2].z, m[2].w);
+    c += pair(t0, uv, s, m[3].x, m[3].y) + pair(t0, uv, s, m[3].z, m[3].w);
+    c += pair(t0, uv, s, m[4].x, m[4].y) + pair(t0, uv, s, m[4].z, m[4].w);
+    c += pair(t0, uv, s, m[5].x, m[5].y) + pair(t0, uv, s, m[5].z, m[5].w);
+    c += pair(t0, uv, s, m[6].x, m[6].y) + pair(t0, uv, s, m[6].z, m[6].w);
+    o = float4(c * m[0].z, 1.0);
+}

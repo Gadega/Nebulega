@@ -1,0 +1,19 @@
+/* Debug (opt crystaltest 1): one part of the crystals' highlight layer (p2f3788d425bcadf8) alone. 1 stage 0 (the screen
+   copy by the normal's env coordinates, times the colour, times 4), 2 stage 1 (m[0] times HightLight00 by the projected
+   normal), 3 HightLight00 raw, 4 the projected coordinates (red, green: fraction; blue: z > 0), 5 black (the body alone). */
+#define MODE 1
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform float4 m[1], out float4 outColor : COLOR) {
+ const float2 p=i.uv1.xy/i.uv1.z;
+#if MODE == 1
+ outColor=float4(saturate(tex2D(tex0,i.uv0).rgb*i.color.rgb*4.0),1.0);
+#elif MODE == 2
+ outColor=float4(saturate(m[0].rgb*tex2D(tex1,p).rgb),1.0);
+#elif MODE == 3
+ outColor=float4(tex2D(tex1,p).rgb,1.0);
+#elif MODE == 4
+ outColor=float4(frac(p),i.uv1.z>0.0?1.0:0.0,1.0);
+#else
+ outColor=float4(0.0,0.0,0.0,1.0);
+#endif
+}

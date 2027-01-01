@@ -1,4 +1,5 @@
 #include "Game/Util/Color.hpp"
+#include <nebula_module.h>
 #include "Game/LiveActor/MaterialUpdater.hpp"
 #include "Game/LiveActor/MaterialCtrl.hpp"
 #include "Game/System/ResourceHolder.hpp"
@@ -93,7 +94,12 @@ void MaterialUpdater::checkTexture() {
     for (u32 i = 0; i < mModel->getModelData()->getTextureCount(); i++) {
         const char* name = mModel->getModelData()->getTextureName(i);
         if (MR::isEqualString(name, "IndDummy")) {
+            static u32 sNotes;
+            const void* pOld = mModel->getModelData()->getTexture(i)->image();
             mModel->getModelData()->setTexture(i, *MR::getScreenResTIMG());
+            if (sNotes++ < 40)
+                nebula_log("[ind-dummy] texture %u of model data %p: image %p -> screen %p\n", i, (const void*)mModel->getModelData(), pOld,
+                           mModel->getModelData()->getTexture(i)->image());
         }
 
         if (MR::isEqualString(name, "ShadowProjDummy")) {

@@ -1,0 +1,12 @@
+/* Debug (opt crystaltest 26), with a read of uv0: 26 the projected uv1 mapped -2..2 to 0..1 (blue: z > 0), 27 uv1 mapped -2..2. */
+#define MODE 26
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, out float4 outColor : COLOR) {
+ const float2 p=i.uv1.z!=0.0?i.uv1.xy/i.uv1.z:i.uv1.xy;
+ const float d=i.uv0.x*1.0e-5;
+#if MODE == 26
+ outColor=float4(saturate(p*0.25+0.5),i.uv1.z>0.0?1.0:0.0,1.0)+d;
+#else
+ outColor=float4(saturate(i.uv1*0.25+0.5),1.0)+d;
+#endif
+}

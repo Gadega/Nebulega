@@ -35,6 +35,11 @@ public:
     virtual void movement() override;
 
     void updateController();
+#if defined(NEBULA_PS3)
+    // The frame's projections are found by SPUs while the game thread goes on (ShadowController.cpp, nebula_ps3_rays.h);
+    // this takes their answers. Called by whatever reads or writes a projection first.
+    static void finishRays(bool apply = true);
+#endif
 
     MR::Vector< MR::AssignableArray< ShadowController* > > mControllers;
     MR::Vector< MR::AssignableArray< ShadowController* > > mRequested;  // this frame's, each once
@@ -106,6 +111,10 @@ public:
     void invalidate();
 
     void updateProjection();
+#if defined(NEBULA_PS3)
+    bool gatherProjection();  // updateProjection's line handed to the SPUs; false: not this one (updateProjection does it)
+    HitSensor* getProjectedSensor() const;
+#endif
 
     LiveActor* mActor;
     const char* mName;

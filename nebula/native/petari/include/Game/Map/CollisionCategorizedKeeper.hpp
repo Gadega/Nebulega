@@ -29,6 +29,11 @@ public:
     s32 collectStrikeBall(const Vec3f&, f32, bool, const CollisionPartsFilterBase*, const TriangleFilterBase*);
     s32 collectStrikeBallWithThickness(const Vec3f&, f32, f32, const CollisionPartsFilterBase*, const TriangleFilterBase*);
     s32 collectStrikeLine(const Vec3f&, const Vec3f&, s32, const CollisionPartsFilterBase*, const TriangleFilterBase*);
+#if defined(NEBULA_PS3)
+    // The parts collectStrikeLine would test the line against, in its order (the rays an SPU walks: ShadowRaysPs3.cpp).
+    u32 gatherStrikeLineParts(const Vec3f& rStart, const Vec3f& rDirection, const CollisionPartsFilterBase* pPartsFilter, CollisionParts** pOut,
+                              u32 room);
+#endif
     void growHitInfo();
     u32 createAreaPolygonList(Triangle*, u32, const Vec3f&, const Vec3f&);
     u32 createAreaPolygonListArray(Triangle*, u32, Vec3f*, u32);

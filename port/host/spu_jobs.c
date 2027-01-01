@@ -60,12 +60,13 @@ static int start(void) {
  int limit=SMG_SPU_WORKERS; if(limit>5)limit=5;
  /* Six SPUs in all: the mixer has one, and the skinning SPU (skin_async.c) another when it runs. A group is only run with
     all its threads at once, so a five-thread pool beside both was starved, timed out at boot and left the PPU doing it all. */
- { extern int skin_async_ready(void); const int left=6-MIX_SPUS-(skin_async_ready()?1:0); if(limit>left)limit=left; } /* the mixer's SPUs (audio.c) */
+ { extern int skin_async_ready(void); extern int smg_rays_spus(void); extern int gMixSpuLimit; extern int render_rsx_enc_spus(void); extern int smg_pose_spus(void); const int left=6-gMixSpuLimit-(skin_async_ready()?1:0)-smg_rays_spus()-render_rsx_enc_spus()-smg_pose_spus(); if(limit>left)limit=left; } /* the mixer's SPUs (audio.c) */
  /* PS Move mode (ps3_move.c): libgem's SPURS holds one more SPU. */
  { extern int move_mode_active(void); if(move_mode_active() && limit>1)limit--; }
  if(limit<=0)return 0;
- input=memalign(128,5*JOB_VERTICES*88); output=memalign(128,5*JOB_VERTICES*88);
- pose=memalign(128,5*JOB_MATRICES*96);
+ /* for the workers there are (five until the mixer, skinning, rays, encoder and poses took SPUs of their own) */
+ input=memalign(128,limit*JOB_VERTICES*88); output=memalign(128,limit*JOB_VERTICES*88);
+ pose=memalign(128,limit*JOB_MATRICES*96);
  paletteInput=memalign(128,320*sizeof(PaletteInput));paletteOutput=memalign(128,320*96);
  if(!input||!output||!pose||!paletteInput||!paletteOutput)return 0;
  (void)sysSpuInitialize(6,0);
@@ -459,7 +460,16 @@ static uint32_t animation_rotation_hash(float x,float y,float z) {
  uint32_t h=animation_bits(x)*2654435761u^animation_bits(y)*2246822519u^animation_bits(z)*3266489917u;
  return (h^(h>>16))&511;
 }
+/* The update step begins (host.c): the pose SPU's answers of the frame before are given up, and with them the notes
+   of rotations that point at them. */
+void smg_pose_begin(void);
+void smg_animation_frame_begin(void) {
+ memset(animationRotations,0,sizeof(animationRotations));
+ smg_pose_begin();
+}
+void smg_pose_forget(void);
 void smg_animation_forget(const NebulaClipHeader *clip) {
+ smg_pose_forget();
  for(unsigned k=0;k<ANIMATION_CACHE;k++)if(animationCache[k].clip==clip)animationCache[k].valid=0;
  /* Rotation pointers address static cache storage, but must not survive a clip
     lifetime boundary with the same address and old contents. */
@@ -512,7 +522,17 @@ static int animation_claim(void) {
  }
  __atomic_store_n(&poolOwner,1,__ATOMIC_RELEASE);return 0;
 }
+const AnimationPose* smg_pose_take(const NebulaClipHeader* clip, float frame, float nearest, uint32_t joint); /* pose_async.c */
 int smg_animation_pose(const NebulaClipHeader *clip,float frame,uint32_t epoch,float nearest,uint32_t joint,float *transform,float *quat) {
+ if(clip && transform && quat) {
+  /* sampled ahead of time by the pose SPU (pose_job.h): no key search here, no wait */
+  const AnimationPose *p=smg_pose_take(clip,frame,nearest,joint);
+  if(p && (p->flags&2)) {
+   animation_copy_words(transform,p->transform,9);animation_copy_words(quat,p->quat,4);
+   if(p->flags&4)animationRotations[animation_rotation_hash(p->transform[3],p->transform[4],p->transform[5])]=p;
+   __atomic_fetch_add(&animationHits,1,__ATOMIC_RELAXED);return 1;
+  }
+ }
  if(!clip || !transform || !quat || clip->kind!=NEBULA_CLIP_JOINTS || clip->tracks_at<sizeof(NebulaClipHeader)||clip->targets_at>clip->size||clip->targets_at<clip->tracks_at || !animation_regular(frame)||!animation_regular(nearest))return 0;
  uint32_t count=(clip->targets_at-clip->tracks_at)/(9*sizeof(NebulaClipTrack));
  if(count<24||count>ANIMATION_JOINTS||joint>=count||clip->values_at>clip->size||clip->value_count>(clip->size-clip->values_at)/4)return 0;
@@ -561,3 +581,38 @@ static void animation_stats(void) {
  __atomic_exchange_n(&animationUnsupported,0,__ATOMIC_RELAXED),__atomic_exchange_n(&animationReclaimed,0,__ATOMIC_RELAXED),(double)__atomic_exchange_n(&animationStageNs,0,__ATOMIC_RELAXED)/1e6,
  (double)__atomic_exchange_n(&animationWaitNs,0,__ATOMIC_RELAXED)/1e6);
 }
+
+/* DXT encoding at texture registration (render_core.c encode_record), on the game thread: the level's block rows shared
+   by the SPU workers, the game thread waiting for them (2026-12-29: Ghostly's arrival, 85 ms of encoding inside one
+   173 ms step). 1, or 0 (pool busy or off, a level too small: the caller encodes it). Each launch at most ~2048 blocks
+   a worker (well inside the pool's 50 ms watchdog). */
+int gDxtSpu = 1; /* opt dxtspu 0: the PPU encodes as before */
+int gDxtVec = 1; /* opt dxtvec 0: the SPU encodes one block at a time (scalar) */
+uint32_t gDxtSpuBlocks, gDxtSpuLaunches, gDxtSpuBusy;
+uint64_t gDxtSpuCompute, gDxtSpuDma; /* SPU decrementer ticks (79.8 MHz), summed over the workers */
+uint64_t gDxtSpuNs;
+int spu_dxt_encode(const uint8_t *rgba,uint32_t w,uint32_t h,int alpha,uint8_t *out) {
+ if(!gDxtSpu||disabled||w<16||(w&15)||h<4||(h&3)||((uintptr_t)out&15))return 0;
+ if(!animation_claim()){gDxtSpuBusy++;return 0;}
+ int ok=start();
+ const uint64_t t0=smg_now_ns();
+ const uint32_t bw=w/4,bh=h/4;
+ uint32_t rowsPer=ready>0?(2048u*(uint32_t)ready)/bw:0;if(rowsPer<1)rowsPer=1;
+ for(uint32_t r0=0;ok && !disabled && r0<bh;r0+=rowsPer) {
+  const uint32_t r1=r0+rowsPer<bh?r0+rowsPer:bh,n=r1-r0;
+  int used=0;uint32_t at=r0;
+  for(int i=0;i<ready && at<r1;i++) {
+   const uint32_t share=(r1-at+(uint32_t)(ready-i)-1)/(uint32_t)(ready-i);
+   WorkerJob *j=&jobs[i];memset(j,0,sizeof(*j));
+   j->opcode=10;j->input=(uintptr_t)rgba;j->output=(uintptr_t)out;j->count=w;j->matrices=h;j->rows=(uint64_t)(alpha?1:0);
+   j->reserved[0]=at;j->reserved[1]=at+share;j->reserved[4]=(uint32_t)gDxtVec;at+=share;used++;
+  }
+  (void)n;
+  ok=launch_jobs(used);gDxtSpuLaunches++;
+  if(ok)for(int i=0;i<used;i++)gDxtSpuCompute+=jobs[i].reserved[2],gDxtSpuDma+=jobs[i].reserved[3];
+ }
+ if(ok)gDxtSpuBlocks+=bw*bh,gDxtSpuNs+=smg_now_ns()-t0;
+ __atomic_store_n(&poolOwner,0,__ATOMIC_RELEASE);
+ return ok && !disabled;
+}
+

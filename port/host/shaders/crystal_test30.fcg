@@ -1,0 +1,15 @@
+/* Debug (opt crystaltest 30), yes or no (white or black, which the frame copy's feedback cannot change): 28 the projected uv1 inside
+   0..1 (red x, green y), 29 uv1.z between 0.25 and 4 (red) and above 0 (green), 30 |uv1.x| below 2 (red), |uv1.y| below 2 (green). */
+#define MODE 30
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, out float4 outColor : COLOR) {
+ const float2 p=i.uv1.z!=0.0?i.uv1.xy/i.uv1.z:i.uv1.xy;
+ const float d=i.uv0.x*1.0e-5;
+#if MODE == 28
+ outColor=float4(p.x>=0.0&&p.x<=1.0?1.0:0.0,p.y>=0.0&&p.y<=1.0?1.0:0.0,d,1.0);
+#elif MODE == 29
+ outColor=float4(i.uv1.z>0.25&&i.uv1.z<4.0?1.0:0.0,i.uv1.z>0.0?1.0:0.0,d,1.0);
+#else
+ outColor=float4(abs(i.uv1.x)<2.0?1.0:0.0,abs(i.uv1.y)<2.0?1.0:0.0,d,1.0);
+#endif
+}

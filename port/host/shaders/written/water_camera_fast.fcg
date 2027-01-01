@@ -1,0 +1,15 @@
+/* water_camera's pixel stage with its strength from the host (render_rsx.c, "wcama" = m[0].a, or 0 where it rounds to
+   0 in 8 bits: the translated stage's round(m[0].a * 255) <= 0 test, per pixel, 5 of its 17 instructions; 2026-12-30). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[4];
+uniform float4 wcama;
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) {
+    const float4 frame = tex2D(tex1, i.uv0.zw);
+    const float2 step = round(tex2D(tex0, i.uv0.xy).ab * 255.0) - 128.0;
+    const float3 screen = tex2D(tex1, i.uv0.zw + step * m[3].xy).rgb;
+    outColor = float4(lerp(frame.rgb, saturate(screen - m[0].rgb), wcama.x), frame.a);
+}

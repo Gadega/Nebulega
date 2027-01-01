@@ -25,6 +25,9 @@ extern "C" void sh_bind(const ShRows* rows) {
     sh::gRows.matrix_base = rows->matrix_base;
     sh::gRows.world_base = rows->world_base;
     sh::gRows.light_base = rows->light_base;
+    sh::gRows.world_fix = rows->eye_to_world != nullptr;
+    if (rows->eye_to_world)
+        for (int r = 0; r < 3; r++) sh::gRows.eye_to_world[r] = sh::float4(rows->eye_to_world[r][0], rows->eye_to_world[r][1], rows->eye_to_world[r][2], rows->eye_to_world[r][3]);
     for (int r = 0; r < 4; r++) sh::gRows.projection[r] = sh::float4(rows->projection[r][0], rows->projection[r][1], rows->projection[r][2], rows->projection[r][3]);
     sh::gRows.sample = sample_bound;
 }

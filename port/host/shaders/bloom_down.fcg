@@ -1,0 +1,10 @@
+// The game's bloom (render_rsx.c bloom_*): a box of 2n x 2n source texels as four bilinear taps (m[0].xy: one source texel
+// in texture coordinates; 0 for a 2 x 2 box, one tap at the corner). Nebula: game_bloom.hlsl DownCS.
+struct V { float4 color : COLOR0; float4 uv0 : TEXCOORD0; };
+uniform float4 m[1];
+void main(V i, uniform sampler2D t0 : TEXUNIT0, out float4 o : COLOR) {
+    const float2 d = m[0].xy;
+    const float3 s = tex2D(t0, i.uv0.xy - d).rgb + tex2D(t0, i.uv0.xy + float2(d.x, -d.y)).rgb +
+                     tex2D(t0, i.uv0.xy + float2(-d.x, d.y)).rgb + tex2D(t0, i.uv0.xy + d).rgb;
+    o = float4(s * 0.25, 1.0);
+}

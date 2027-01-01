@@ -40,6 +40,8 @@ public:
     }
 
     virtual bool getSeqData(SoundID id, SeqData* pOut);
+    // A sequence of the archive's (a BGM's) read ahead, before it is started.
+    void prefetchSeq(SoundID id);
 
 private:
     // The effect programs: one program, an entry for each effect, the sound id's group and wave numbering them.

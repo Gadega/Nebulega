@@ -10,9 +10,14 @@
 #include <nebula_cooked_texture.h>
 #include <nebula_geometry.hpp>
 #include <string.h>
+#include <nebula_module.h>
 #include "Game/Util/Tunable.hpp"
 
 extern "C" const NebulaHostServices* nebula_host(void);
+#if defined(NEBULA_PS3)
+// The PS3 host's probe frame (opt sessionprobeanim, the wall slide's dump): every pose block, to see the body's matrices.
+extern "C" int smg_game_probe(void) __attribute__((weak));
+#endif
 
 namespace Skeleton {
     Mtx mCurrentMtx;
@@ -675,6 +680,12 @@ u32 Model::poseBlock(ModelPose* pPose) {
 
 u32 Model::block(const Material* pMaterial) {
     ModelPose* pPose = mDrawPose;
+#if defined(NEBULA_PS3)
+    if (smg_game_probe && smg_game_probe()) {
+        nebula_log("[posedraw] frame %u model %p hash %08x draws pose %p (writer %p, calc %u)\n", Frame::number(), (const void*)this,
+                   mModelData->mResourceHash, (void*)pPose, (const void*)pPose->mWriter, pPose->mCalcMode);
+    }
+#endif
     const u32 plain = poseBlock(pPose);
     if (pMaterial->mFile->has_scale == 0) {
         return plain;
@@ -688,6 +699,17 @@ u32 Model::block(const Material* pMaterial) {
 }
 
 u32 Model::addPoseBlock(ModelPose* pPose, const f32* pNormalScale) {
+#if defined(NEBULA_PS3)
+    if (smg_game_probe && smg_game_probe() && pPose->mJointCount > 1) {
+        const f32 (*j)[4] = pPose->mJoints[1];
+        const f32 det = j[0][0] * (j[1][1] * j[2][2] - j[1][2] * j[2][1]) - j[0][1] * (j[1][0] * j[2][2] - j[1][2] * j[2][0]) +
+                        j[0][2] * (j[1][0] * j[2][1] - j[1][1] * j[2][0]);
+        nebula_log("[poseblock] frame %u pose %p writer %p hash %08x slot %u calc %u joints %u role %u det1 %.4f j1 %.3f %.3f %.3f %.1f / %.3f %.3f %.3f %.1f / %.3f %.3f %.3f %.1f\n",
+                   Frame::number(), (void*)pPose, (const void*)pPose->mWriter, pPose->mWriter->mModelData->mResourceHash, pPose->mWriter->mSlot,
+                   pPose->mCalcMode, pPose->mJointCount, pPose->mRole, det, j[0][0], j[0][1], j[0][2], j[0][3], j[1][0], j[1][1], j[1][2], j[1][3],
+                   j[2][0], j[2][1], j[2][2], j[2][3]);
+    }
+#endif
     const u32 jointNum = pPose->mJointCount;
     const u32 flagWords = jointNum / 32u + 1u;
     NebulaFrameBlock block;

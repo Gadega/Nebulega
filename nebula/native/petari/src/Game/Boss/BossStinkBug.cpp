@@ -103,6 +103,8 @@ void BossStinkBug::kill() {
 }
 
 void BossStinkBug::init(const TableIter& rIter) {
+    MR::prefetchBossBGM(MR::BossBgmID_StinkBugA);
+    MR::prefetchBossBGM(MR::BossBgmID_StinkBugB);  // the boss music read ahead (MR::prefetchStageBGM)
     MR::initDefaultPos(this, rIter);
     initModelManagerWithAnm("BossStinkBug", nullptr, false);
     MR::connectToSceneCollisionEnemy(this);

@@ -170,6 +170,11 @@ ModelData::~ModelData() {
     }
 }
 
+#if defined(NEBULA_PS3)
+// The PS3 host's punched copies (opt texpunch): a model whose file is in one has its textures handed over now, while the
+// galaxy loads, so the pixels' pages go back before the load's peak, not at the first draw after it.
+extern "C" int smg_punch_owns(const void* p) __attribute__((weak));
+#endif
 ModelData* ModelData::load(void* pFile) {
     ModelData* pData = loadFile(pFile);
     const NebulaHostServices* pHost = nebula_host();
@@ -178,6 +183,13 @@ ModelData* ModelData::load(void* pFile) {
     for (u32 i = 0; i < pData->mFile->mesh_count; i++) {
         pData->mMeshes[i].mGpuMesh = firstMesh + i;
     }
+#if defined(NEBULA_PS3)
+    if (smg_punch_owns && pData->mTextures != nullptr && smg_punch_owns(pData->mFile)) {
+        for (u32 i = 0; i < pData->mFile->texture_count; i++) {
+            RenderTexture::idOf(pData->mTextures[i].mImage);
+        }
+    }
+#endif
     return pData;
 }
 

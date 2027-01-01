@@ -11,6 +11,7 @@
 #include "Game/Render/GameTexture.hpp"
 #include "Game/Util/Array.hpp"
 #include "Game/Util/Tunable.hpp"
+#include "Game/Util/Ps3Fast.hpp"
 #include "Game/System/LumaCore.hpp"
 
 NEBULA_TUNABLE_NAMED(f32, cNum_init_f1, "init.f1", 1.4142f);
@@ -52,6 +53,12 @@ NEBULA_TUNABLE_NAMED(f32, cNum_calcCoverSnow_f1, "calcCoverSnow.f1", 1.732051f);
 NEBULA_TUNABLE_NAMED(f32, cNum_attackSensor_f1, "attackSensor.f1", 20.0f);
 NEBULA_TUNABLE_NAMED(f32, cNum_attackSensor_f2, "attackSensor.f2", 20.0f);
 
+#if defined(NEBULA_PS3)
+extern "C" {
+int gSnowVecOff, gSnowCheck, gSnowBatchOff; /* host debug (debug.c): opt snowvecoff 1, the cells one at a time; opt snowcheck 1; opt snowbatchoff 1 */
+void smg_log(const char*, ...);
+}
+#endif
 namespace {
     const u16 sTextureSize = 128;
     // log2(sTextureSize): row offset of a cell in the depth arrays.
@@ -336,6 +343,173 @@ void SnowFloor::control() {
         }
     }
 
+#if defined(NEBULA_PS3)
+    // The loop below for the PPU (Ps3Fast.hpp): the same arithmetic on each cell in the same order, taking the same random
+    // numbers; a row's numbers are made ahead and the base depths come from a table of the 256 bytes as floats, so no
+    // cell moves a value between integer and float registers. 16384 cells a frame for each floor.
+    {
+        static f32 sByteAsFloat[256];
+        static bool sByteAsFloatMade = false;
+        if (!sByteAsFloatMade) {
+            for (u32 b = 0; b < 256; b++) {
+                sByteAsFloat[b] = static_cast< f32 >(b);
+            }
+            sByteAsFloatMade = true;
+        }
+        const f32 f1 = cNum_control_f1, f2 = cNum_control_f2, f3 = cNum_control_f3;
+        const f32 rateFirst = ::cSnowFallRateFirst, rateBottom = ::cSnowFallRateBottom, rateQuick = ::cSnowFallRateQuick, rate = ::cSnowFallRate;
+        u64 snowT0;
+        __asm__ volatile("mftb %0" : "=r"(snowT0));
+        auto runVec = [&]() {
+            // Four cells at a time (opt snowvecoff 1: the loop below): a group where no cell takes a random number (it is
+            // full: at or past the bottom rate with nothing short of its limit; the usual case) only clamps, in the vector
+            // unit; any other group goes cell by cell through the same arithmetic as below, its numbers made as they are
+            // taken (the same generator, so the same numbers in the same order).
+            typedef float V4f __attribute__((vector_size(16)));
+            typedef int V4i __attribute__((vector_size(16)));
+            typedef unsigned char V16u __attribute__((vector_size(16)));
+            const V4f vf1 = {f1, f1, f1, f1}, vBottom = {rateBottom, rateBottom, rateBottom, rateBottom};
+            const V4f vf2 = {f2, f2, f2, f2}, vf3 = {f3, f3, f3, f3}, vZero = {0.0f, 0.0f, 0.0f, 0.0f};
+            const V4i iZero = {0, 0, 0, 0};
+            const V4i spread[4] = {{0x10101000, 0x10101001, 0x10101002, 0x10101003}, {0x10101004, 0x10101005, 0x10101006, 0x10101007},
+                                   {0x10101008, 0x10101009, 0x1010100a, 0x1010100b}, {0x1010100c, 0x1010100d, 0x1010100e, 0x1010100f}};
+            u32 seed = *MR::ps3RandomSeed();
+            bool tookAny = false;
+            const u32 cells = static_cast< u32 >(::sTextureSize) * ::sTextureSize;
+            for (u32 at = 0; at < cells; at += 16) {
+                V4i bytes;
+                __builtin_memcpy(&bytes, mBaseDepth + at, 16);
+                for (u32 g = 0; g < 4; g++) {
+                    const u32 index = at + g * 4;
+                    V4f d;
+                    __builtin_memcpy(&d, mSnowDepth + index, 16);
+                    const V4f b = __builtin_altivec_vcfux(__builtin_altivec_vperm_4si(bytes, iZero, (V16u)spread[g]), 0);
+                    const V4i below = (V4i)__builtin_altivec_vcmpgtfp(vBottom, d) | (V4i)__builtin_altivec_vcmpgtfp(vf1, d);
+                    const V4i shortOf = (V4i)__builtin_altivec_vcmpgtfp((vf2 + b) - d, vZero);
+                    if (__builtin_altivec_vcmpequw_p(2, below | shortOf, iZero)) {
+                        const V4f hi = vf3 + b;
+                        V4i r = __builtin_altivec_vsel_4si((V4i)d, (V4i)hi, (V4i)__builtin_altivec_vcmpgtfp(d, hi));
+                        r = __builtin_altivec_vsel_4si(r, (V4i)vZero, (V4i)__builtin_altivec_vcmpgtfp(vZero, d));
+                        __builtin_memcpy(mSnowDepth + index, &r, 16);
+                        continue;
+                    }
+                    for (u32 k = 0; k < 4; k++) {
+                        const u32 cell = index + k;
+                        const f32 base = sByteAsFloat[mBaseDepth[cell]];
+                        f32 depth = mSnowDepth[cell];
+                        f32 deficit = 0.0f;
+                        u32 kind = 0; /* 1: first rate, 2: quick rate, 3: towards the limit */
+                        if (depth < f1) {
+                            kind = 1;
+                        } else if (depth < rateBottom) {
+                            kind = 2;
+                        } else {
+                            const f32 limit = f2 + base;
+                            deficit = limit - depth;
+                            if (deficit > 0.0f) {
+                                deficit /= limit - rateBottom;
+                                kind = 3;
+                            }
+                        }
+                        if (kind != 0) {
+                            seed = 0x19660d * seed + 0x3c6ef35f;
+                            union {
+                                u32 u;
+                                f32 f;
+                            } bits;
+                            bits.u = (seed >> 9) | 0x3F800000;
+                            const f32 random = bits.f - 1.0f;
+                            tookAny = true;
+                            if (kind == 1) {
+                                depth += rateFirst * random;
+                            } else if (kind == 2) {
+                                depth += rateQuick * random;
+                            } else {
+                                depth += deficit * (rate * random);
+                            }
+                        }
+                        mSnowDepth[cell] = MR::clamp(depth, 0.0f, f3 + base);
+                    }
+                }
+            }
+            if (tookAny) {
+                *MR::ps3RandomSeed() = seed;
+            }
+        };
+        auto runScalar = [&]() {
+        f32 randoms[128];
+        u32 seeds[128];
+        for (u32 y = 0; y < ::sTextureSize; y++) {
+            const u32 row = y << ::sTextureShift;
+            Ps3Fast::randomAhead(randoms, seeds, ::sTextureSize);
+            u32 taken = 0;
+            for (u32 x = 0; x < ::sTextureSize; x++) {
+                const u32 index = row + x;
+                const f32 base = sByteAsFloat[mBaseDepth[index]];
+                f32 depth = mSnowDepth[index];
+                if (depth < f1) {
+                    depth += rateFirst * randoms[taken++];
+                } else if (depth < rateBottom) {
+                    depth += rateQuick * randoms[taken++];
+                } else {
+                    const f32 limit = f2 + base;
+                    f32 deficit = limit - depth;
+                    if (deficit > 0.0f) {
+                        deficit /= limit - rateBottom;
+                        depth += deficit * (rate * randoms[taken++]);
+                    }
+                }
+                mSnowDepth[index] = MR::clamp(depth, 0.0f, f3 + base);
+            }
+            if (taken != 0) {
+                *MR::ps3RandomSeed() = seeds[taken - 1];
+            }
+        }
+        };
+        if (gSnowCheck) {
+            // opt snowcheck 1: both ways from the same cells and seed; the cells and the seed after them compared bit for bit.
+            static f32 *sBefore, *sVec; /* made the first time the check runs: no room taken otherwise */
+            const u32 cells = static_cast< u32 >(::sTextureSize) * ::sTextureSize;
+            if (!sBefore) {
+                sBefore = new f32[cells];
+                sVec = new f32[cells];
+            }
+            const u32 seedBefore = *MR::ps3RandomSeed();
+            __builtin_memcpy(sBefore, mSnowDepth, cells * sizeof(f32));
+            runVec();
+            const u32 seedVec = *MR::ps3RandomSeed();
+            __builtin_memcpy(sVec, mSnowDepth, cells * sizeof(f32));
+            __builtin_memcpy(mSnowDepth, sBefore, cells * sizeof(f32));
+            *MR::ps3RandomSeed() = seedBefore;
+            runScalar();
+            static u32 sChecked, sCellsDiffer, sSeedsDiffer;
+            sChecked++;
+            sSeedsDiffer += seedVec != *MR::ps3RandomSeed();
+            sCellsDiffer += __builtin_memcmp(sVec, mSnowDepth, cells * sizeof(f32)) != 0;
+            if (sChecked % 600 == 0) {
+                smg_log("[snow-check] %u floor updates both ways: %u with any cell different, %u with the seed different\n", sChecked, sCellsDiffer,
+                        sSeedsDiffer);
+            }
+        } else if (!gSnowVecOff) {
+            runVec();
+        } else {
+            runScalar();
+        }
+        {
+            static u64 sTicks;
+            static u32 sCalls;
+            u64 snowT1;
+            __asm__ volatile("mftb %0" : "=r"(snowT1));
+            sTicks += snowT1 - snowT0;
+            if (++sCalls == 1200) {
+                smg_log("[snow] 1200 floor updates, %.1f us each (the cells' loop; %s)\n", static_cast< double >(sTicks) / 79.8 / 1200.0,
+                        gSnowVecOff ? "cell by cell" : "four at a time");
+                sTicks = 0, sCalls = 0;
+            }
+        }
+        changed = true;
+    }
+#else
     for (u32 y = 0; y < ::sTextureSize; y++) {
         u32 row = y << ::sTextureShift;
 
@@ -360,6 +534,7 @@ void SnowFloor::control() {
             changed = true;
         }
     }
+#endif
 
     if (changed) {
         mDirtyFrames = 2;
@@ -518,12 +693,17 @@ void SnowFloor::createTexture() {
         mDirtyFrames--;
         s32 index = 0;
 
+#if defined(NEBULA_PS3)
+        (void)index;
+        Ps3Fast::depthToBytes(mSnowDepth, mImage, ::sTextureSize * ::sTextureSize);
+#else
         for (u32 y = 0; y < ::sTextureSize; y++) {
             for (u32 x = 0; x < ::sTextureSize; x++) {
                 mImage[index] = MR::clamp(static_cast< s32 >(mSnowDepth[index]), 0, 255);
                 index++;
             }
         }
+#endif
 
         // The depths as rows of texels (nebula_cooked_texture.h): the renderer reads them as they are.
         RenderTexture::linear(mImage, NEBULA_TEXTURE_LINEAR_L8, ::sTextureSize, ::sTextureSize, 1);
@@ -681,6 +861,13 @@ void SnowFloor::drawLayer(TypedDraw& rDraw, s32 layer) const {
     f32 halfWidth = (static_cast< f32 >(::sTextureSize) * ::sCellSize) / ::sStripCount;
     f32 halfLength = static_cast< f32 >(::sTextureSize) * ::sCellSize;
 
+#if defined(NEBULA_PS3)
+    // The layer's strips as one block of quads (one draw: the same quads in the same order); opt snowbatchoff 1: a draw
+    // for each strip, as below the loop.
+    VertexPT* block = gSnowBatchOff ? nullptr : rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_QUADS, 4 * ::sStripCount);
+#else
+    VertexPT* block = nullptr;
+#endif
     for (u32 i = 0; i < ::sStripCount; i++) {
         Vec3f center(mPosition + mDirections[i] * (mRadius + ::sLayerHeight * layer));
         const Vec3f& direction = mDirections[i];
@@ -700,7 +887,7 @@ void SnowFloor::drawLayer(TypedDraw& rDraw, s32 layer) const {
 
         p1 = center + tangent * halfWidth + cross * halfLength;
         p2 = center + tangent * halfWidth - cross * halfLength;
-        VertexPT* vtx = rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_QUADS, 4);
+        VertexPT* vtx = block ? block + 4 * i : rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_QUADS, 4);
         *vtx++ = {p0.x, p0.y, p0.z, mTexCoords[i], 0.0f};
         *vtx++ = {p1.x, p1.y, p1.z, mTexCoords[i + 1], 0.0f};
         *vtx++ = {p2.x, p2.y, p2.z, mTexCoords[i + 1], 1.0f};

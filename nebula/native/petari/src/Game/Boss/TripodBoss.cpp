@@ -110,6 +110,8 @@ TripodBoss::TripodBoss(const char* pName)
 }
 
 void TripodBoss::init(const TableIter& rIter) {
+    MR::prefetchBossBGM(MR::BossBgmID_TripodBossA);
+    MR::prefetchBossBGM(MR::BossBgmID_TripodBossB);  // the boss music read ahead (MR::prefetchStageBGM)
     MR::initDefaultPos(this, rIter);
     MR::connectToSceneCollisionMapObjMovementCalcAnim(this);
     Pos3f placementMtx;

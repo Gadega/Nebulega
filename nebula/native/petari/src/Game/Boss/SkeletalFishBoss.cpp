@@ -164,6 +164,8 @@ SkeletalFishBoss::SkeletalFishBoss(const char* pName) : LiveActor(pName) {
 }
 
 void SkeletalFishBoss::init(const TableIter& rIter) {
+    MR::prefetchStageBGM("MBGM_BOSS_09_A");
+    MR::prefetchStageBGM("MBGM_BOSS_09_B");  // the boss music read ahead (MR::prefetchStageBGM)
     initModelManagerWithAnm("SkeletalFishBoss", nullptr, false);
     MR::initDefaultPos(this, rIter);
     MR::getPlacementArg0NoInit(rIter, &mLevelNum);

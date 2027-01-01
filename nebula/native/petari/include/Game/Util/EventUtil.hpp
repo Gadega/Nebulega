@@ -153,6 +153,9 @@ namespace MR {
     const char* getLuigiLetterGalaxyNameForNPC();
     void onMessageAlreadyRead(s8);
     void explainBeeMarioIfAtFirst();
+    // A morph item's music read ahead (MorphItemObjNeo, PlayerItemStatus type): its first change's jingle while that change
+    // is still to come, and the power's own music.
+    void prefetchMorphBGM(s32 type);
     void explainTeresaMarioIfAtFirst();
     void explainHopperMarioIfAtFirst();
     void explainFireMarioIfAtFirst();

@@ -1,3 +1,6 @@
+#if defined(NEBULA_PS3)
+#include <nebula_ps3_rays.h>
+#endif
 #include "Game/Util/FurCtrl.hpp"
 #include "Game/Render/FrameList.hpp"
 #include "Game/LiveActor/LiveActor.hpp"
@@ -77,6 +80,14 @@ void FurCtrl::calcLayerForm() {
 }
 
 void FurCtrl::drawFur() {
+#if defined(NEBULA_PS3)
+    // The PS3 renderer leaves the fur layers out (their material has no RSX vertex program yet: render_core.c, "site
+    // meshes left out"): 57 draws a frame in Honeyhive were worked out here, 0.35 ms of the game thread, and dropped
+    // there. Not made at all until it draws them (debug "sitecpu" draws them on the PPU).
+    if (!smg_site_cpu_on()) {
+        return;
+    }
+#endif
     ModelData* pModelData = mModel->getModelData();
 
     if (MR::getModel(mActor)->getMeshEntry(mShapeIndex)->checkFlag(0x10)) {

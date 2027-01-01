@@ -108,6 +108,25 @@ public:
     KC_PrismData* getPrismData(u32) const;
     s32 getTriangleNum() const;
     TableIter getAttributes(u32) const;
+#if defined(NEBULA_PS3)
+    // Counts the times any collision model's data was set or changed in place: the SPUs that walk the models for the
+    // shadows' rays keep what they have read of them while this stands still (ShadowController.cpp).
+    static u32 sPs3DataEpoch;
+    static void ps3DataChanged() {
+        sPs3DataEpoch++;
+    }
+    // checkArrow up to its walk through the grid: the ray's direction and length, and the walk's first point and cell.
+    // false when checkArrow would return before walking (no direction, or the ray never enters the grid). The walk itself
+    // is done on an SPU (nebula_ps3_rays.h, Game/Map/ShadowRaysPs3.cpp).
+    struct ArrowStart {
+        Vec3f mDir;
+        f32 mLength;
+        f32 mStartT;
+        Vec3f mHitPoint;
+        u32 mCell[3];
+    };
+    bool arrowSetup(const Vec3f& rOrigin, const Vec3f& rDir, ArrowStart* pStart) const;
+#endif
     // The list (its unread first word) of the leaf holding the point; *pShift becomes the leaf's width shift.
     const u32* searchBlock(s32* pShift, const u32&, const u32&, const u32&) const;
     bool isInsideMinMaxInLocalSpace(const V3u&) const;

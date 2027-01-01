@@ -54,6 +54,8 @@ TombSpider::TombSpider(const char* pName)
 }
 
 void TombSpider::init(const TableIter& rIter) {
+    MR::prefetchBossBGM(MR::BossBgmID_TombSpiderA);
+    MR::prefetchBossBGM(MR::BossBgmID_TombSpiderB);  // the boss music read ahead (MR::prefetchStageBGM)
     MR::initDefaultPos(this, rIter);
     initModelManagerWithAnm("TombSpider", nullptr, false);
     MR::connectToSceneEnemy(this);

@@ -346,6 +346,17 @@ void XanimeCore::calcBlendSpecial() {
     blendWithFrozenAndLast(joint, blend, &scale, &translate, &rotation);
 }
 
+#if defined(NEBULA_PS3)
+void XanimeCore::ps3Ahead(f32 frameRatio) const {
+    for (u32 i = 0; i < mTrackCount; i++) {
+        const Clip* pClip = mTrackList[i].mClip;
+        if (pClip != nullptr) {
+            pClip->ps3Ahead(frameRatio * pClip->getFrameMax());
+        }
+    }
+}
+#endif
+
 void XanimeCore::updateFrame() {
     for (u32 i = 0; i < mTrackCount; i++) {
         Clip* pClip = mTrackList[i].mClip;

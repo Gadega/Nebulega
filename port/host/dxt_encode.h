@@ -14,7 +14,9 @@
 #include <string.h>
 
 static inline uint32_t dxt_q565(int r, int g, int b) {
-    return (uint32_t)((r * 31 + 127) / 255) << 11 | (uint32_t)((g * 63 + 127) / 255) << 5 | (uint32_t)((b * 31 + 127) / 255);
+    /* x / 255 as (x * 257 + 257) >> 16: exact for x up to 255 * 63 + 127 (no divide: the SPU has none) */
+    return (uint32_t)(((r * 31 + 127) * 257 + 257) >> 16) << 11 | (uint32_t)(((g * 63 + 127) * 257 + 257) >> 16) << 5 |
+           (uint32_t)(((b * 31 + 127) * 257 + 257) >> 16);
 }
 static inline void dxt_exp565(uint32_t c, int out[3]) {
     const int r = (int)(c >> 11 & 31), g = (int)(c >> 5 & 63), b = (int)(c & 31);
@@ -62,9 +64,9 @@ static void dxt_colour_block(const uint8_t texel[16][4], uint8_t out[8]) {
         static const uint8_t kIndex[4] = {1, 3, 2, 0};
         for (int i = 0; i < 16; i++) {
             const int d = (texel[i][0] - e1[0]) * ax + (texel[i][1] - e1[1]) * ay + (texel[i][2] - e1[2]) * az;
-            int step = len > 0 ? (d * 3 + len / 2) / len : 0; /* nearest of 0, 1/3, 2/3, 1 */
-            if (step < 0) step = 0;
-            if (step > 3) step = 3;
+            /* nearest of 0, 1/3, 2/3, 1: (3d + len/2) / len clamped to 0-3, as three compares (exact; no divide) */
+            const int s6 = 6 * d + len - (len & 1);
+            const int step = (s6 >= 2 * len) + (s6 >= 4 * len) + (s6 >= 6 * len);
             indices |= (uint32_t)kIndex[step] << (2 * i);
         }
     }
@@ -84,6 +86,20 @@ static int dxt_alpha_kind(const uint8_t* rgba, uint32_t texels) {
     return kind;
 }
 
+/* One block (16 texels, row order): DXT1 (`alpha` 0, 8 bytes) or DXT5 (1, 16 bytes). Also the SPU's (worker_spu.c). */
+static void dxt_encode_block(const uint8_t block[16][4], int alpha, uint8_t* o) {
+    if (alpha) {
+        /* alpha0 255 > alpha1 0: the 8-value form, index 0 is 255 and 1 is 0, three bits a texel */
+        uint64_t bits = 0;
+        for (int i = 0; i < 16; i++) bits |= (uint64_t)(block[i][3] == 255 ? 0u : 1u) << (3 * i);
+        o[0] = 255, o[1] = 0;
+        for (int k = 0; k < 6; k++) o[2 + k] = (uint8_t)(bits >> (8 * k));
+        dxt_colour_block(block, o + 8);
+    } else {
+        dxt_colour_block(block, o);
+    }
+}
+
 /* One w x h level (RGBA8 rows) as blocks: `alpha` 0 DXT1 (8 bytes a block), 1 DXT5 (16). Levels under 4 texels repeat
    their edge texels into the block. Returns the bytes written. */
 static uint32_t dxt_encode_level(const uint8_t* rgba, uint32_t w, uint32_t h, int alpha, uint8_t* out) {
@@ -98,17 +114,7 @@ static uint32_t dxt_encode_level(const uint8_t* rgba, uint32_t w, uint32_t h, in
                     if (py >= h) py = h - 1;
                     memcpy(block[y * 4 + x], rgba + ((size_t)py * w + px) * 4, 4);
                 }
-            uint8_t* o = out + ((size_t)by * bw + bx) * bytes;
-            if (alpha) {
-                /* alpha0 255 > alpha1 0: the 8-value form, index 0 is 255 and 1 is 0, three bits a texel */
-                uint64_t bits = 0;
-                for (int i = 0; i < 16; i++) bits |= (uint64_t)(block[i][3] == 255 ? 0u : 1u) << (3 * i);
-                o[0] = 255, o[1] = 0;
-                for (int k = 0; k < 6; k++) o[2 + k] = (uint8_t)(bits >> (8 * k));
-                dxt_colour_block(block, o + 8);
-            } else {
-                dxt_colour_block(block, o);
-            }
+            dxt_encode_block(block, alpha, out + ((size_t)by * bw + bx) * bytes);
         }
     return bw * bh * bytes;
 }

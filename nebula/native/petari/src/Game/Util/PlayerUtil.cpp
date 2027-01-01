@@ -1,4 +1,7 @@
 #include "Game/Util/PlayerUtil.hpp"
+#if defined(NEBULA_PS3)
+#include "Game/Util/Ps3Fast.hpp"
+#endif
 #include "Game/Camera/CameraTargetArg.hpp"
 #include "Game/LiveActor/HitSensor.hpp"
 #include "Game/Map/HitInfo.hpp"
@@ -25,6 +28,11 @@
 
 NEBULA_TUNABLE_NAMED(f32, cNum_getPlayerHitRadius_f1, "getPlayerHitRadius.f1", 100.0f);
 NEBULA_TUNABLE_NAMED(f32, cNum_getPlayerHitRadius_f2, "getPlayerHitRadius.f2", 60.0f);
+
+#if defined(NEBULA_PS3)
+// host/session.c (opt sessionanims 1): Mario's animations started by other actors too (the launch stars' flight).
+extern "C" void nebula_ps3_mario_anim(const char* pName) __attribute__((weak));
+#endif
 
 namespace MR {
     bool isOnGroundPlayer() {
@@ -180,6 +188,11 @@ namespace MR {
     }
 
     void startBckPlayer(const char* pName, const char* pBrkName) {
+#if defined(NEBULA_PS3)
+        if (nebula_ps3_mario_anim) {
+            nebula_ps3_mario_anim(pName); /* the launch stars' flight (SpaceFlyStart/Loop/End) */
+        }
+#endif
         if (pBrkName != nullptr) {
             MarioAccess::changeAnimationE(pName, pBrkName);
         } else {
@@ -188,10 +201,20 @@ namespace MR {
     }
 
     void startBckPlayer(const char* pName, const BckCtrlData& rCtrlData) {
+#if defined(NEBULA_PS3)
+        if (nebula_ps3_mario_anim) {
+            nebula_ps3_mario_anim(pName);
+        }
+#endif
         MarioAccess::changeAnimationE(pName, rCtrlData);
     }
 
     void startBckPlayer(const char* pName, s32 interpole) {
+#if defined(NEBULA_PS3)
+        if (nebula_ps3_mario_anim) {
+            nebula_ps3_mario_anim(pName);
+        }
+#endif
         MarioAccess::changeAnimationE(pName, interpole);
     }
 
@@ -882,3 +905,53 @@ namespace MR {
         return MarioAccess::getCameraCubeCode();
     }
 };  // namespace MR
+
+#if defined(NEBULA_PS3)
+#include "Game/Util/CameraUtil.hpp"
+namespace {
+    bool sLabSubjective;
+}
+// The lab's `place x y z [fx fz]` (host.c, between two game steps): Mario put at a point, facing fx/fz, the first-person
+// camera ended and the camera put behind him again; `view 1` (a later step) starts the first-person camera, so a run can
+// photograph an object up close even where a fixed area camera keeps the picture far away (the Decomp Room's exhibits).
+extern "C" int nebula_ps3_lab_place(float x, float y, float z, float fx, float fz) {
+    if (!MR::isExistMario()) {
+        return 0;
+    }
+    if (sLabSubjective) {
+        MR::endSubjectiveCamera(0);
+        sLabSubjective = false;
+    }
+    MR::setPlayerPos(Vec3f(x, y, z));
+    if (fx != 0.0f || fz != 0.0f) {
+        Vec3f front(fx, 0.0f, fz);
+        front.normalize();
+        MR::setPlayerFrontVec(front, 1);
+    }
+    MR::resetCameraMan();
+    return 1;
+}
+// Play sessions (host/session.c): Mario's position and the random generator's state, a replay's checkpoints.
+extern "C" int nebula_ps3_lab_player(float* pOut, unsigned* pSeed) {
+    *pSeed = *MR::ps3RandomSeed();
+    if (!MR::isExistMario()) {
+        return 0;
+    }
+    const Vec3f& rPos = *MR::getPlayerPos();
+    pOut[0] = rPos.x, pOut[1] = rPos.y, pOut[2] = rPos.z;
+    return 1;
+}
+extern "C" int nebula_ps3_lab_view(int on) {
+    if (!MR::isExistMario()) {
+        return 0;
+    }
+    if (on && !sLabSubjective) {
+        MR::startSubjectiveCamera(0);
+        sLabSubjective = true;
+    } else if (!on && sLabSubjective) {
+        MR::endSubjectiveCamera(0);
+        sLabSubjective = false;
+    }
+    return 1;
+}
+#endif

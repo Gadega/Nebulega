@@ -45,6 +45,8 @@ PoltaDemo::PoltaDemo(Polta* pPolta) : PoltaActionBase("ポルタデモ", pPolta)
 }
 
 void PoltaDemo::init() {
+    MR::prefetchStageBGM("MBGM_BOSS_09_A");
+    MR::prefetchStageBGM("MBGM_BOSS_09_B");  // the boss music read ahead (MR::prefetchStageBGM)
     initNerve(GET_NERVE(PoltaDemo, PoltaDemoNrvOpeningDemo));
 }
 

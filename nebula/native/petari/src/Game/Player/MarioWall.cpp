@@ -419,8 +419,22 @@ bool MarioWall::start() {
     return true;
 }
 
+#ifdef NEBULA_PS3
+/* host session.c (opt sessionanims 1): Mario's place against the wall while he holds it, to compare the right wall's
+   slide (body hidden, 2026-12-29) with the left's: the distance of his place and of his model's base from the wall plane. */
+extern "C" void nebula_ps3_wall_probe(float trans, float base, float nx, float ny, float nz) __attribute__((weak));
+#endif
 bool MarioWall::update() {
     bool release = false;
+#ifdef NEBULA_PS3
+    if (nebula_ps3_wall_probe) {
+        const Vec3f& n = getPlayer()->getWallNorm();
+        const Vec3f& w = getPlayer()->getWallPos();
+        const MtxPtr m = mActor->getBaseMtx();
+        const Vec3f t = getTrans();
+        nebula_ps3_wall_probe((t - w).dot(n), m ? (Vec3f(m[0][3], m[1][3], m[2][3]) - w).dot(n) : -9999.0f, n.x, n.y, n.z);
+    }
+#endif
     if (mActor->mGravityJumpTimer) {
         return false;
     }

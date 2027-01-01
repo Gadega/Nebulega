@@ -515,6 +515,81 @@ s32 CollisionCategorizedKeeper::checkStrikeBallWithThickness(const Vec3f& rPosit
     return hitCount;
 }
 
+#if defined(NEBULA_PS3)
+// collectStrikeLine's choice of zones and parts, without the parts' own tests. More parts than `room`: room + 1.
+u32 CollisionCategorizedKeeper::gatherStrikeLineParts(const Vec3f& rStart, const Vec3f& rDirection, const CollisionPartsFilterBase* pPartsFilter,
+                                                      CollisionParts** pOut, u32 room) {
+    u32 found = 0;
+    Vec3f min(rStart);
+    Vec3f max(rStart);
+
+    if (rDirection.x < 0.0f) {
+        min.x += rDirection.x;
+    } else {
+        max.x += rDirection.x;
+    }
+
+    if (rDirection.y < 0.0f) {
+        min.y += rDirection.y;
+    } else {
+        max.y += rDirection.y;
+    }
+
+    if (rDirection.z < 0.0f) {
+        min.z += rDirection.z;
+    } else {
+        max.z += rDirection.z;
+    }
+
+    for (CollisionZone** pZone = mZones.begin(); pZone != mZones.end(); pZone++) {
+        if (pZone != mZones.begin()) {
+            Vec3f position((*pZone)->mCenter);
+            f32 radius = (*pZone)->mRadius;
+
+            if (!isSphereOverlappingWithBox(min, max, position, radius)) {
+                continue;
+            }
+
+            if (!MR::checkHitSegmentSphere(position, rStart, rStart + rDirection, radius, nullptr)) {
+                continue;
+            }
+        }
+
+        s32 count = (*pZone)->mParts.size();
+
+        for (int i = 0; i < count; i++) {
+            CollisionParts* pParts = (*pZone)->mParts[i];
+
+            if (!pParts->mIsValid) {
+                continue;
+            }
+
+            if (pPartsFilter != nullptr && pPartsFilter->isInvalidParts(pParts)) {
+                continue;
+            }
+
+            Vec3f position(pParts->getTrans());
+            f32 radius = pParts->mBoundingRadius;
+
+            if (!isSphereOverlappingWithBox(min, max, position, radius)) {
+                continue;
+            }
+
+            if (!MR::checkHitSegmentSphere(position, rStart, rStart + rDirection, radius, nullptr)) {
+                continue;
+            }
+
+            if (found == room) {
+                return room + 1;
+            }
+            pOut[found++] = pParts;
+        }
+    }
+
+    return found;
+}
+#endif
+
 s32 CollisionCategorizedKeeper::checkStrikeLine(const Vec3f& rStart, const Vec3f& rDirection, s32 maxHits,
                                                 const CollisionPartsFilterBase* pPartsFilter,
                                                 const TriangleFilterBase* pTriangleFilter) {

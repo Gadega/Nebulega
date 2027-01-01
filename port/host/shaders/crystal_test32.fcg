@@ -1,0 +1,14 @@
+/* Debug (opt crystaltest 32), HightLight00 read: 31 at uv0 through a temporary (uv0 + 0 * uv1.xy), 32 by tex2Dproj(uv1.xyz),
+   33 at uv1.xy / uv1.z with no condition. */
+#define MODE 32
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) {
+ const float d=i.uv0.x*1.0e-5;
+#if MODE == 31
+ outColor=float4(tex2D(tex1,i.uv0+i.uv1.xy*1.0e-6).rgb,1.0);
+#elif MODE == 32
+ outColor=float4(tex2Dproj(tex1,i.uv1.xyz).rgb+d,1.0);
+#else
+ outColor=float4(tex2D(tex1,i.uv1.xy/i.uv1.z).rgb+d,1.0);
+#endif
+}

@@ -1,0 +1,11 @@
+// The bloom's levels over the scene (Nebula: game_bloom.hlsl CompositePS), drawn adding into the frame: m[0].x level 1's
+// weight, m[0].y level 2's (bilinear from their smaller pictures). Where it adds less than half of the frame's last bit
+// the pixel is killed: the frame keeps what it had (as the sum would round back to it), and the RSX neither reads nor
+// writes it (most of a scene has no glow: the blend over all 1080 lines cost ~1 ms, KoopaBattleVs1 2026-12-21).
+struct V { float4 color : COLOR0; float4 uv0 : TEXCOORD0; };
+uniform float4 m[1];
+void main(V i, uniform sampler2D t0 : TEXUNIT0, uniform sampler2D t1 : TEXUNIT1, out float4 o : COLOR) {
+    const float3 c = tex2D(t0, i.uv0.xy).rgb * m[0].x + tex2D(t1, i.uv0.xy).rgb * m[0].y;
+    if (max(c.r, max(c.g, c.b)) < m[0].z) discard; /* m[0].z: 0.5 / 255 over the frame, -1 never */
+    o = float4(c, 0.0);
+}

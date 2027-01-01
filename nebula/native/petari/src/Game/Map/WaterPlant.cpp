@@ -255,9 +255,20 @@ void WaterPlant::initPlantAfterPlacement() {
     }
 }
 
+#ifdef NEBULA_PS3
+extern int nebula_ps3_plant_draws __attribute__((weak));
+#endif
+
 void WaterPlant::drawDirect(TypedDraw& rDraw, const Vec3f& rSide) const {
     f32 drawOffsetX = mHalfWidth * rSide.x;
     f32 drawOffsetZ = mHalfWidth * rSide.z;
+#ifdef NEBULA_PS3
+    /* All the plants in one draw (2026-12-29: a draw a plant, up to 900 draws of one strip a frame in Bigmouth): each
+       plant's strip of 8 as its 6 triangles, the strip's own order and winding. opt plantdraws 1: a draw a plant. */
+    VertexPT* list = nullptr;
+    if (!(&nebula_ps3_plant_draws && nebula_ps3_plant_draws) && mPlantNum > 0)
+        list = rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_TRIANGLES, 18 * mPlantNum);
+#endif
 
     for (int i = 0; i < mPlantNum; i++) {
         const PlantData& rPlant = mPlantDataArray[i];
@@ -284,7 +295,12 @@ void WaterPlant::drawDirect(TypedDraw& rDraw, const Vec3f& rSide) const {
         drawVec3.y += rPlant.mHeight3;
 
         // Each vertex's texture coordinate is its entry of ::cTexCoords.
+#ifdef NEBULA_PS3
+        VertexPT strip[8];
+        VertexPT* vtx = list ? strip : rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_TRIANGLE_STRIP, 8);
+#else
         VertexPT* vtx = rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_TRIANGLE_STRIP, 8);
+#endif
         *vtx++ = {drawVec3.x - drawOffsetX, drawVec3.y, drawVec3.z - drawOffsetZ, ::cTexCoords[2 * 0], ::cTexCoords[2 * 0 + 1]};
         *vtx++ = {drawVec3.x + drawOffsetX, drawVec3.y, drawVec3.z + drawOffsetZ, ::cTexCoords[2 * 1], ::cTexCoords[2 * 1 + 1]};
         *vtx++ = {drawVec2.x - drawOffsetX, drawVec2.y, drawVec2.z - drawOffsetZ, ::cTexCoords[2 * 2], ::cTexCoords[2 * 2 + 1]};
@@ -293,6 +309,15 @@ void WaterPlant::drawDirect(TypedDraw& rDraw, const Vec3f& rSide) const {
         *vtx++ = {drawVec1.x + drawOffsetX, drawVec1.y, drawVec1.z + drawOffsetZ, ::cTexCoords[2 * 5], ::cTexCoords[2 * 5 + 1]};
         *vtx++ = {position->x - drawOffsetX, position->y, position->z - drawOffsetZ, ::cTexCoords[2 * 6], ::cTexCoords[2 * 6 + 1]};
         *vtx++ = {position->x + drawOffsetX, position->y, position->z + drawOffsetZ, ::cTexCoords[2 * 7], ::cTexCoords[2 * 7 + 1]};
+#ifdef NEBULA_PS3
+        if (list)
+            for (int t = 0; t < 6; t++) {
+                /* strip triangle t: (t, t+1, t+2), its first two swapped when t is odd */
+                *list++ = strip[(t & 1) ? t + 1 : t];
+                *list++ = strip[(t & 1) ? t : t + 1];
+                *list++ = strip[t + 2];
+            }
+#endif
     }
 }
 

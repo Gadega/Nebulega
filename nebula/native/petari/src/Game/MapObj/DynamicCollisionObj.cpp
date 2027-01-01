@@ -22,6 +22,9 @@ void DynamicCollisionObj::init(const TableIter& rIter) {
 }
 
 void DynamicCollisionObj::syncCollision() {
+#if defined(NEBULA_PS3)
+    KCollisionServer::ps3DataChanged();  // the model's data changes in place
+#endif
     updateCollisionHeader();
     updateTriangle();
     mParts->mServer->calcFarthestVertexDistance();
@@ -29,6 +32,9 @@ void DynamicCollisionObj::syncCollision() {
 }
 
 void DynamicCollisionObj::updateTriangle() {
+#if defined(NEBULA_PS3)
+    KCollisionServer::ps3DataChanged();  // the model's data changes in place
+#endif
     if (mKCLFile == nullptr) {
         return;
     }
@@ -90,6 +96,9 @@ void DynamicCollisionObj::updateTriangle() {
 }
 
 void DynamicCollisionObj::updateCollisionHeader() {
+#if defined(NEBULA_PS3)
+    KCollisionServer::ps3DataChanged();  // the model's data changes in place
+#endif
     // Compute bounding box and extent
     Vec3f min, max;
     MR::createBoundingBox(this->mPositions, this->mPositionNum, &min, &max);
@@ -149,6 +158,9 @@ void DynamicCollisionObj::updateCollisionHeader() {
 }
 
 void DynamicCollisionObj::createCollision() {
+#if defined(NEBULA_PS3)
+    KCollisionServer::ps3DataChanged();  // the model's data changes in place
+#endif
     s32 triangleNum = mTriangleNum;
     mKCLFile = new KCLFile();
     mKCLFile->mPos = new Vec3f[triangleNum];

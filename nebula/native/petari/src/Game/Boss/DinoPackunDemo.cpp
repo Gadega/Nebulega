@@ -63,6 +63,8 @@ DinoPackunDemo::DinoPackunDemo(DinoPackun* pBoss) : DinoPackunAction("ディノ�
 }
 
 void DinoPackunDemo::init() {
+    MR::prefetchBossBGM(MR::BossBgmID_DinoPackunA);
+    MR::prefetchBossBGM(MR::BossBgmID_DinoPackunB);  // the boss music read ahead (MR::prefetchStageBGM)
     initNerve(GET_NERVE(DinoPackunDemo, DinoPackunDemoNrvOpeningDemo));
 }
 

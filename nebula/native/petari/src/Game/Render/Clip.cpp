@@ -164,6 +164,12 @@ void Clip::getTransform(u32 joint, TransformInfo* pOut) const {
     pOut->mTranslate.z = value(p[8], 0.0f);
 }
 
+#if defined(NEBULA_PS3)
+void Clip::ps3Ahead(f32 frame) const {
+    smg_animation_ahead(mFile, frame, cNum_value_f1);
+}
+#endif
+
 void Clip::getTransformWithRotation(u32 joint,TransformInfo *out,Quaternion *rotation) const {
 #if defined(NEBULA_PS3)
     static_assert(sizeof(TransformInfo)==36,"animation output ABI");

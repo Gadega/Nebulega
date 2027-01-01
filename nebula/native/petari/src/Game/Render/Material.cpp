@@ -1,3 +1,4 @@
+#include <nebula_module.h>
 #include "Game/Render/Material.hpp"
 #if defined(NEBULA_PS3)
 extern "C" int nebula_ps3_game_cull(void);
@@ -843,6 +844,12 @@ u32 MaterialDraw::tableOf(s32 formIndex, const NebulaModelForm& rForm) {
         if (number != NEBULA_NONE32) {
             const ResTIMG* pTexture = pData->getTexture(number);
             rOut.texture = RenderTexture::idOf(pTexture->image());
+            if ((rOut.texture & 0x80000000u) != 0) {
+                static u32 sTargetNotes;
+                if (sTargetNotes++ < 60)
+                    nebula_log("[tex-target] data %p texture %u '%s' map %u -> target %u (image %p)\n", (const void*)pData, number,
+                               pData->getTextureName(number), map, rOut.texture & 0xffu, pTexture->image());
+            }
             rOut.wrap_s = pTexture->mWrapS;
             rOut.wrap_t = pTexture->mWrapT;
             rOut.min_linear = pTexture->mMinType == 1 || pTexture->mMinType == 3 || pTexture->mMinType == 5;

@@ -13,6 +13,7 @@
 #ifndef SMG_RENDER_H
 #define SMG_RENDER_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include "nebula_game_api.h"
 
@@ -31,6 +32,8 @@ typedef struct RTexture {
     uint32_t retry_frame; /* the frame its upload last failed (0 none): tried again a second later, not every draw */
     uint8_t channels;     /* a target's NebulaTargetChannels: what its samplers read (1 alpha everywhere, 2 red, 3 alpha one) */
     uint8_t screen_copy;  /* a target holding a copy of the frame (its readers take the pixel's screen place: scrmaps) */
+    uint8_t copy_skipped; /* a target whose last frame copy was left out (nothing read it): made late if something does */
+    uint16_t skip_w, skip_h;
 } RTexture;
 
 /* What a vertex program hands its pixel program (mirrors sh::Out in shader_rt.h). */
@@ -84,13 +87,41 @@ typedef struct RDraw {
     uint8_t site_pixel; /* a written pixel shader's NebulaShaderId (NEBULA_SHADER_FONT_TEXT, ...), 0xFF none */
     uint8_t stencil_test, stencil_op; /* NEBULA_STENCIL_OFF/ALWAYS/IF_ZERO/IF_SET, and KEEP/ADD/TAKE/ZERO where it passes */
     int scissor[4]; /* left, top, right, bottom in pixels */
+    void* memo; /* NULL, or RENDER_MEMO_BYTES of the backend's own, kept with the core's copy of this draw (render_core.c
+                   ItemMemo): what it resolved for the draw last time, zeroed when the draw is first kept */
+    const struct RParticles* particles; /* set: instanced particles the backend expands itself (vertices unused) */
 } RDraw;
+/* particle_instances.hlsl for a backend that expands the particles itself (render_rsx.c, particle_rsx.vcg): the game's
+   rows (ten a particle: matrix, last frame's matrix, coordinate rows, words), the corner table shared by every particle
+   of the draw, the projection times the draw's matrix, and the view's place on the screen. */
+typedef struct RParticles {
+    const float (*rows)[4];
+    uint32_t count, per, verts, mode; /* mode: the coordinate mode every particle of the draw has (0, 1, 2) */
+    float clip[4][4];                 /* clip = clip * (the particle's place, 1) */
+    float vx, vy, vw, vh;
+    float pp[48][4], st[48][2];
+} RParticles;
+#define RENDER_MEMO_BYTES 64
 
 /* A mesh the backend transforms itself (the RSX runs the game's vertex program, vprograms.bin): the draw's data instead
    of its vertices. The backend keeps each (key, pipeline) mesh's vertices, put together once by `fetch` in its own form
    (GPU_VERTEX_FLOATS floats: position, draw matrix, normal, colour 0 and 1, coordinates 0-2), and the indices. */
 #define GPU_VERTEX_FLOATS 22
 #define GPU_ROWS 460 /* the vertex programs' rc[] (tools/hlsl_to_cg_vertex.py) */
+/* Where a kept draw's rows lie, for a backend that stages them elsewhere (render_rsx.c: on an SPU). */
+typedef struct RRowSources {
+    const float (*view)[4];   /* five rows: the projection, then the view's place on the screen */
+    const float (*vrows)[4];  /* the material's vertex rows */
+    const float (*prows)[4];  /* its pixel rows (a flat site's colour, a written material's rows) */
+    const float (*matrix)[4]; /* the draw's matrix: six rows */
+    const float (*lights)[4];
+    uint16_t vrow_count, pcount, light_rows, light_at;
+    uint8_t flat, written;
+} RRowSources;
+/* The rows of the kept draw being sent, staged now (render_core.c: the draw came with `sources` and no `rows`). */
+const float (*render_memo_stage(void))[4];
+int render_rsx_enc_active(void) __attribute__((weak));
+
 typedef struct RGpuMesh {
     uint32_t prepare_id;
     uint32_t key, pipeline;          /* the cache's: the mesh (with bit 31 for a rigid draw) and the pipeline */
@@ -99,6 +130,10 @@ typedef struct RGpuMesh {
     const uint8_t* indices;
     uint32_t index_count, index_bytes; /* 2 or 4 */
     void (*fetch)(const void* ctx, uint32_t vertex, float* out);
+    /* fetch and gpu_input_pack at once, in 32-bit words (no float registers): vertices first.. into out, `floats` words a
+       vertex at the plan's offsets (gpu_input.h). NULL: fetch per vertex. */
+    void (*fetch_words)(const void* ctx, uint32_t first, uint32_t count, const uint8_t offset[8], uint32_t floats, uint32_t* out);
+    int (*fetch_plan)(const void* ctx, const uint8_t offset[8], uint32_t floats, void* plan); /* skin_job.h MeshWordsPlan: 1 if the SPU may run it */
     const void* ctx;
     const float (*rows)[4];          /* rc[0 .. row_count) */
     uint32_t row_count;
@@ -114,6 +149,12 @@ typedef struct RGpuMesh {
     uint32_t raw_stride, raw_count, raw_input_count;
     const void* raw_inputs;
     const uint32_t* raw_indices;
+    int site; /* a registered site mesh's vertices (they never change): render_core.c draw_item */
+    const RRowSources* sources; /* a kept draw whose rows are not staged yet (`rows` NULL): render_memo_stage() stages them */
+    /* opt nearclip 2 (render_core.c): this frame's own list of the mesh's triangles (32-bit, the ones wholly in front of
+       the near plane), drawn in place of `indices`; the cut ones go in a second, CPU-shaded draw. NULL: `indices`. */
+    const uint32_t* frame_indices;
+    uint32_t frame_index_count;
 } RGpuMesh;
 
 /* What a backend provides. */
@@ -144,6 +185,7 @@ typedef struct RBackend {
     void (*prepare_particles)(uint32_t id,const struct ParticleContext*,const float (*)[4],uint32_t count,uint32_t per);
     const RVertex *(*prepared_particles)(uint32_t id,uint32_t first,uint32_t count);
     void (*prepare_reset)(void); /* supports one-window lookahead; reset at each draw pass */
+    int particles; /* 1: draw takes `particles` (RParticles) */
 } RBackend;
 
 void render_init(const RBackend* backend, uint32_t width, uint32_t height);
@@ -181,6 +223,9 @@ const RBackend* render_rsx_backend(void);
 /* A line in the host's log (host.c), for backends: printf-style, end it with \n. */
 void smg_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 uint64_t smg_now_ns(void);
+/* host.c: blocks of 256 KB and more on pages given back when freed (128-byte aligned at least); smg_big_free takes any heap block too. */
+void* smg_big_alloc(size_t size);
+void smg_big_free(void* p);
 void render_rsx_debug_cycle(void); /* render_rsx.c: R3 */
 void render_mem_report(char* out, unsigned size);
 int render_rsx_load_vprograms(const char* path);
@@ -218,6 +263,7 @@ typedef struct ShRows {
     const float (*rows)[4];
     uint32_t matrix_base, world_base, light_base;
     float projection[4][4];
+    const float (*eye_to_world)[4]; /* world space from eye space for this draw (render_core.c gItemEyeToWorld), NULL: world rows = eye rows */
     void (*sample)(void* user, int map, float s, float t, float out[4]); /* pixel programs on the CPU */
     void* user;
 } ShRows;

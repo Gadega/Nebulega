@@ -482,7 +482,11 @@ namespace MR {
     }
 
     HitSensor* getShadowProjectedSensor(const LiveActor* pActor, const char* pName) {
+#if defined(NEBULA_PS3)
+        return ActorShadow::getShadowController(pActor, pName)->getProjectedSensor();
+#else
         return ActorShadow::getShadowController(pActor, pName)->mProjectedSensor;
+#endif
     }
 
     bool isShadowProjectedAny(const LiveActor* pActor) {

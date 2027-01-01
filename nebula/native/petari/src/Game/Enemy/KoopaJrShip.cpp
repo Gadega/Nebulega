@@ -124,6 +124,8 @@ bool KoopaJrShip::isStateBreak(void) const {
 }
 
 void KoopaJrShip::init(const TableIter& rIter) {
+    MR::prefetchStageBGM("MBGM_BOSS_06_A");
+    MR::prefetchStageBGM("MBGM_BOSS_06_B");  // the boss music read ahead (MR::prefetchStageBGM)
     MR::initDefaultPos(this, rIter);
     initModelManagerWithAnm("KoopaJrShip", nullptr, false);
     MR::startBck(this, "KoopaJrShip");

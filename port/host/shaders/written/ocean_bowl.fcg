@@ -1,4 +1,5 @@
-/* ocean_bowl.hlsl's pixel stage (tools/written_materials.py). */
+/* ocean_bowl.hlsl's pixel stage (tools/written_materials.py), by hand (written_hand): the screen place only from the
+   pixel position, as the renderer always asks (46 -> fewer instructions a sea pixel; Beach Bowl's sea is up to 4 ms of RSX). */
 struct NativeVaryings {
     float4 color : COLOR0;
     float4 uv0 : TEXCOORD0;
@@ -24,7 +25,9 @@ float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, unifo
     c += m[0].rgb * level_line(c.r * 255.0, m[0].a * 255.0);
     if (m[7].z > 0.5) {
         const float2 step = round(tex2D(tex2, i.uv1.xy).ab * 255.0) - 128.0;
-        const float2 screen = (wscreen.z > 0.5 ? float2(i.wpos.x * wscreen.x, 1.0 - i.wpos.y * wscreen.y) : (i.uv2.z != 0.0 ? i.uv2.xy / i.uv2.z : i.uv2.xy)) + step * m[7].xy;
+        /* The screen place from the pixel's own position: the renderer always sets wscreen.z (only the debug switch
+           waterwposoff clears it, and with this program it no longer changes anything). */
+        const float2 screen = float2(i.wpos.x * wscreen.x, 1.0 - i.wpos.y * wscreen.y) + step * m[7].xy;
         c += tex2D(tex1, screen).rgb * m[1].rgb;
     }
     return float4(saturate(c), alpha);

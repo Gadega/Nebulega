@@ -28,6 +28,11 @@ ChangeBgmCube::ChangeBgmCube(int formType, const char* pName) : AreaObj(formType
 
 void ChangeBgmCube::init(const TableIter& rIter) {
     AreaObj::init(rIter);
+    // The music entering it starts, read ahead: it read the store in play (Good Egg, 41 ms).
+    const s32 bgm = mObjArg0 == Mode_Start ? mObjArg1 : mObjArg0 == Mode_StopToNext ? mObjArg2 : -1;
+    if (bgm >= 0) {
+        MR::prefetchStageBGMID(static_cast< u32 >(AudStageBgmTable::getBgmId(MR::getCurrentStageName(), bgm)));
+    }
     MR::connectToSceneAreaObj(this);
 }
 

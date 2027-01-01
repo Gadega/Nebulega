@@ -1,0 +1,15 @@
+/* Debug (opt crystaltest 7), the crystals' highlight layer (p2f3788d425bcadf8): 6 uv1 raw (x, y, z mapped -1..1 to 0..1),
+   7 uv0 raw, 8 uv1.xy / uv1.z clamped to 0..1, 9 HightLight00 (map 1) read by uv0 (whether it has texels). */
+#define MODE 7
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform float4 m[1], out float4 outColor : COLOR) {
+#if MODE == 6
+ outColor=float4(saturate(i.uv1*0.5+0.5),1.0);
+#elif MODE == 7
+ outColor=float4(saturate(i.uv0),0.0,1.0);
+#elif MODE == 8
+ outColor=float4(saturate(i.uv1.xy/i.uv1.z),0.0,1.0);
+#else
+ outColor=float4(tex2D(tex1,i.uv0).rgb,1.0);
+#endif
+}

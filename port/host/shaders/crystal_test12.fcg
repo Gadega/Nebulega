@@ -1,0 +1,13 @@
+/* Debug (opt crystaltest 12, with opt crystalvp 5, which writes uv1 to TEXCOORD3 too): 12 TEXCOORD3 raw (x, y, z mapped -1..1),
+   13 the highlight as the game has it, its streak read through TEXCOORD3. */
+#define MODE 12
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;float3 uv3 : TEXCOORD3;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform float4 m[1], out float4 outColor : COLOR) {
+#if MODE == 12
+ outColor=float4(saturate(i.uv3*0.5+0.5),1.0);
+#else
+ const float3 s0=saturate(tex2D(tex0,i.uv0).rgb*i.color.rgb*4.0);
+ const float3 t=tex2D(tex1,i.uv3.z!=0.0?i.uv3.xy/i.uv3.z:i.uv3.xy).rgb;
+ outColor=float4(saturate(s0+m[0].rgb*t),i.color.a);
+#endif
+}

@@ -81,8 +81,60 @@ void ActorLightCtrl::initActorLightInfo() {
     return;
 }
 
+#if defined(NEBULA_PS3)
+#include <nebula_ps3_rays.h>
+// An actor that stands still asks the light areas the same question every frame (0.5 ms a frame of the update step in
+// Honeyhive, profile 2026-12-19). While its position is as it was when the areas last said "no new light", it asks
+// again only every eighth frame; an area switched on or off over a standing actor is so seen at most eight frames late.
+// opt lightkeepoff 1: every actor every frame. Kept beside the class (its layout is the reflection tables' too).
+namespace {
+    struct KeptLight {
+        const ActorLightCtrl* mCtrl;
+        Vec3f mPos;
+        u32 mAge;
+    };
+    const u32 cKeptLightRoom = 2048;
+    KeptLight sKeptLight[cKeptLightRoom];
+
+    KeptLight* keptLight(const ActorLightCtrl* pCtrl) {
+        u32 slot = (static_cast< u32 >(reinterpret_cast< uintptr_t >(pCtrl)) >> 4) * 2654435761u >> 21;
+        for (u32 probes = 0; probes < 8; probes++, slot = (slot + 1) & (cKeptLightRoom - 1)) {
+            if (sKeptLight[slot].mCtrl == pCtrl || sKeptLight[slot].mCtrl == nullptr) {
+                return &sKeptLight[slot];
+            }
+        }
+        return nullptr;
+    }
+}  // namespace
+#endif
+
 void ActorLightCtrl::tryFindNewAreaLight(bool isImmediate) {
+#if defined(NEBULA_PS3)
+    KeptLight* pKept = smg_light_kept() ? keptLight(this) : nullptr;
+    if (pKept != nullptr && pKept->mCtrl == this && memcmp(&pKept->mPos, &mActor->mPosition, sizeof(Vec3f)) == 0 && ++pKept->mAge < 8) {
+        return;
+    }
+
+    const bool found = LightFunction::tryFindNewAreaLightID(mActor->mPosition, &mLightID);
+    if (pKept != nullptr) {
+        if (found) {
+            pKept->mCtrl = nullptr;  // a new light: asked again next frame
+            pKept->mAge = 0;
+        } else {
+            if (pKept->mCtrl != this) {
+                pKept->mAge = (static_cast< u32 >(reinterpret_cast< uintptr_t >(this)) >> 6) & 7u;  // the turns spread over the frames
+            } else {
+                pKept->mAge = 0;
+            }
+            pKept->mCtrl = this;
+            pKept->mPos = mActor->mPosition;
+        }
+    }
+
+    if (found) {
+#else
     if (LightFunction::tryFindNewAreaLightID(mActor->mPosition, &mLightID)) {
+#endif
         if (mAreaLightInf != nullptr) {
             // From the light shown now: the old area's, or where a blend still running has got to.
             mBlendStart = *getActorLight();

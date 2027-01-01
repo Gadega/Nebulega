@@ -22,3 +22,9 @@ host/shaders/written/*.vpo
 host/shaders/written/*.fpo
 __pycache__/
 *.pyc
+host/decomp_room.h
+# whole-module builds (compile_whole.sh) and the shader programs the build regenerates
+build-ps3-lto/
+build-ps3-whole*/
+host/shaders/fx/
+host/shaders/pcase/

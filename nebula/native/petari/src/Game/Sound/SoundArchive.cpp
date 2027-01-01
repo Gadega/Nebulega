@@ -1,10 +1,14 @@
 #include "Game/Sound/SoundArchive.hpp"
 #include "Game/Sound/SoundEngine.hpp"
 #include "Game/Sound/SoundTable.hpp"
+#include "Game/AudioLib/AudSoundNameConverter.hpp"
 #include "Game/Sound/StdSoundInfo.hpp"
 #include "Game/System/AssetFolder.hpp"
 #include "Game/System/GameAssets.hpp"
 #include "Game/System/NebulaArena.hpp"
+#if NEBULA_PS3
+extern "C" void smg_log(const char*, ...);
+#endif
 
 namespace {
     const u8* part(const SoundArchiveFile* pFile, u32 offset) {
@@ -136,11 +140,34 @@ bool SoundArchive::getSeqData(SoundID id, SeqData* pOut) {
         }
     }
     AssetFolder::Item item;
+#if NEBULA_PS3
+    if (mSeqArchive != nullptr) {
+        // Which sequence a sound takes from JaiSeq, and when (the music starts that read the store in play).
+        static u32 sNotes;
+        if (sNotes++ < 200) {
+            const char* const name = AudSingletonHolder< AudSoundNameConverter >::get()->mIndex.nameOf(static_cast< u32 >(id));
+            smg_log("[seq] sound %08x (%s): JaiSeq item %u, from %p %p %p %p\n", static_cast< u32 >(id), name ? name : "no name",
+                    StdSoundInfo::getInstance()->getBgmSeqResourceID(id),
+                    __builtin_return_address(0), __builtin_return_address(1), __builtin_return_address(2), __builtin_return_address(3));
+        }
+    }
+#endif
     if (mSeqArchive != nullptr && mSeqArchive->getItem(mSeqArchive->getEntry(), StdSoundInfo::getInstance()->getBgmSeqResourceID(id), &item)) {
         pOut->set(checkedProgram(item.mData, item.mSize), 0);
         return true;
     }
     return false;
+}
+
+void SoundArchive::prefetchSeq(SoundID id) {
+    for (u32 i = 0; mFile != nullptr && i < mFile->mStaticCount; i++) {
+        if (mStatics[i].mSoundId == static_cast< u32 >(id)) {
+            return;  // in the sound data already
+        }
+    }
+    if (mSeqArchive != nullptr) {
+        mSeqArchive->prefetchItem(mSeqArchive->getEntry(), StdSoundInfo::getInstance()->getBgmSeqResourceID(id));
+    }
 }
 
 bool SoundArchive::EffectSource::getSeqData(SoundID id, SeqData* pOut) {

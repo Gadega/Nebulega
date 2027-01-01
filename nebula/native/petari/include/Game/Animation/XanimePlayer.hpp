@@ -46,6 +46,9 @@ public:
     void clearAnm(u32);
     void updateBeforeMovement();
     void updateAfterMovement();
+#if defined(NEBULA_PS3)
+    void ps3Ahead() const;  // says which clips calcAnm will read at which frame (XanimeCore::ps3Ahead)
+#endif
     void updateInterpoleRatio();
     void getMainAnimationTrans(u32, Vec3f*) const;
     bool isRun(const char*) const;

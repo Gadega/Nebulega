@@ -1,0 +1,22 @@
+/* ocean_ring's pixel stage where its step texture is off (m[2].y == 0; ocean_ring_fast and _fast2 need it on): the screen
+   place is the pixel's own (WPOS), the light line's level and the flip from the host (wflip, render_rsx.c ring_values).
+   The same values as ocean_ring.fcg there; taken (shader 15 | 0x80) unless opt ringnostep 0 (2026-12-30: Sea Slide under
+   water drew the translated program, 74 slots, with the step off). */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+    float4 uv2 : TEXCOORD2;
+    float4 wpos : WPOS;
+};
+uniform float4 m[15];
+uniform float4 wflip;
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, out float4 outColor : COLOR) {
+    if (i.color.a * 255.0 < 0.5) discard;
+    const float3 t = tex2D(tex0, i.uv0.xy).rgb * tex2D(tex0, i.uv0.zw).rgb;
+    const float v = t.r * 127.5;
+    const float line = saturate((0.5 - abs(v - wflip.z)) / max(abs(ddx(v)) + abs(ddy(v)), 0.001) + 0.5);
+    const float2 screen = float2(i.wpos.x * wflip.x, i.wpos.y * wflip.y + wflip.w);
+    const float3 behind = tex2D(tex1, screen).rgb * m[1].rgb;
+    outColor = float4(saturate(t * 0.5 + m[0].rgb * line + behind), i.color.a);
+}

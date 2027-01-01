@@ -1,0 +1,22 @@
+/* ocean_sphere.fcg in 0..1 units (2026-12-29, opt writtenfast): the same arithmetic without the x255 scale. level_line's
+   (0.5 - |c8 - L|) / max(|ddx c8| + |ddy c8|, 0.001) is (0.5/255 - |c - L/255|) / max(|ddx c| + |ddy c|, 0.001/255);
+   c8 is at most 255 + 255 (m[0] a colour), so c8 mod 256 is c8 less 256 once c8 reaches 256: one compare, no floor. */
+struct NativeVaryings {
+    float4 color : COLOR0;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+};
+uniform float4 m[4];
+
+float4 material_color(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0) {
+    const float3 t0 = tex2D(tex0, i.uv0.xy).rgb;
+    const float3 t1 = tex2D(tex0, i.uv0.zw).rgb;
+    float3 c = saturate(t0 * m[3].rgb);
+    c = saturate(t1 * c * 2.0);
+    const float w = max(abs(ddx(c.r)) + abs(ddy(c.r)), 0.001 / 255.0);
+    const float line = saturate((0.5 / 255.0 - abs(c.r - m[0].a)) / w + 0.5);
+    const float3 u = c + m[0].rgb * line;
+    const float3 mixu = u - step(256.0 / 255.0, u) * (256.0 / 255.0);
+    return float4(saturate(m[1].rgb + (m[2].rgb - m[1].rgb) * mixu), m[1].a);
+}
+void main(NativeVaryings i, uniform sampler2D tex0 : TEXUNIT0, out float4 outColor : COLOR) { outColor = material_color(i, tex0); }

@@ -1,4 +1,5 @@
 #include "Game/Util/CameraUtil.hpp"
+#include "Game/Util/Ps3Fast.hpp"
 #include "Game/MapObj/SnowFloorTile.hpp"
 #include "Game/Render/TypedDraw.hpp"
 #include "Game/Render/RenderTexture.hpp"
@@ -432,12 +433,17 @@ void SnowFloorTile::createTexture() {
         mDirtyFrames--;
         s32 index = 0;
 
+#if defined(NEBULA_PS3)
+        (void)index;
+        Ps3Fast::depthToBytes(mSnowDepth, mImage, mTextureSize * mTextureSize);
+#else
         for (u32 y = 0; y < mTextureSize; y++) {
             for (u32 x = 0; x < mTextureSize; x++) {
                 mImage[index] = MR::clamp(static_cast< s32 >(mSnowDepth[index]), 0, 255);
                 index++;
             }
         }
+#endif
 
         // The depths as rows of texels (nebula_cooked_texture.h): the renderer reads them as they are.
         RenderTexture::linear(mImage, NEBULA_TEXTURE_LINEAR_L8, mTextureSize, mTextureSize, 1);

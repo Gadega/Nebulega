@@ -163,13 +163,13 @@ int CFPParser::Parse(const char *str)
 	std::stringstream input(str);
 
 	while(!input.eof()) {
-		char line[256];
+		char line[8192];
 		struct nvfx_insn *insn = NULL;
 
-		input.getline(line,255);
+		input.getline(line,8191);
 		iline++;
 			
-		for(i=0;i<256;i++) {
+		for(i=0;i<8192;i++) {
 			char c = line[i];
 
 			if(c=='\n' || c=='\r' || c==';')

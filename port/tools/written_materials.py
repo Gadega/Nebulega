@@ -250,7 +250,10 @@ def vertex_cg(name, text, rows, nrows):
             raise ValueError('vertex stage uses ' + bad)
     body = re.sub(r'\[(unroll|loop|branch|flatten)\]', '', body)
     for k in re.findall(r'\bv\.uv\[([^\]]+)\]', body):
-        if not k.strip().isdigit() or int(k) > 2:
+        # Coordinates 0-2 are bound on every RSX route; a fourth only where the RSX reads the game's own vertices (the raw
+        # ring route: render_rsx.c binds TEXCOORD3 there, and leaves a draw out rather than place it without). Beach
+        # Bowl's sea (ocean_bowl) reads four: its 3,456 vertices a frame were shaded by the PPU until 2026-12-20.
+        if not k.strip().isdigit() or int(k) > 3:
             raise ValueError('vertex stage reads coordinate ' + k)
     for k in re.findall(r'\bo\.uv\[([^\]]+)\]', body):
         if not k.strip().isdigit() or int(k) > 3:
@@ -265,11 +268,11 @@ def vertex_cg(name, text, rows, nrows):
     body = fixed_rows(body)
     src = ['/* %s.hlsl\'s vertex stage for the RSX (tools/written_materials.py). */' % name,
            'uniform float4 rc[468];',
-           'struct NativeVertex { float3 pos; float3 eye; float3 nrm; float3 eye_nrm; float4 color0; float4 color1; float2 uv0; float2 uv1; float2 uv2; };',
+           'struct NativeVertex { float3 pos; float3 eye; float3 nrm; float3 eye_nrm; float4 color0; float4 color1; float2 uv0; float2 uv1; float2 uv2; float2 uv3; };',
            'struct NativeVaryings { float4 color; float4 color1; float4 uv0; float4 uv1; float4 uv2; float4 uv3; };',
            'void material_vertex(NativeVertex v, inout NativeVaryings o) {%s}' % body,
            '''void main(float3 pos : POSITION, float3 nrm : NORMAL, float4 c0 : COLOR0, float4 c1 : COLOR1,
-          float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2,
+          float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2, float2 t3 : TEXCOORD3,
           out float4 oPosition : POSITION, out float4 oColor : COLOR0, out float4 oColor1 : COLOR1,
           out float4 oT0 : TEXCOORD0, out float4 oT1 : TEXCOORD1, out float4 oT2 : TEXCOORD2, out float4 oT3 : TEXCOORD3) {
     float4 p = float4(pos, 1.0);
@@ -280,7 +283,7 @@ def vertex_cg(name, text, rows, nrows):
     v.pos = pos; v.eye = eye.xyz; v.nrm = nrm;
     float3 en = float3(dot(rc[21].xyz, nrm), dot(rc[22].xyz, nrm), dot(rc[23].xyz, nrm));
     v.eye_nrm = dot(en, en) > 0.0 ? normalize(en) : en;
-    v.color0 = c0; v.color1 = c1; v.uv0 = t0; v.uv1 = t1; v.uv2 = t2;
+    v.color0 = c0; v.color1 = c1; v.uv0 = t0; v.uv1 = t1; v.uv2 = t2; v.uv3 = t3;
     NativeVaryings o;
     o.color = float4(0.0, 0.0, 0.0, 0.0); o.color1 = o.color; o.uv0 = o.color; o.uv1 = o.color; o.uv2 = o.color; o.uv3 = o.color;
     material_vertex(v, o);

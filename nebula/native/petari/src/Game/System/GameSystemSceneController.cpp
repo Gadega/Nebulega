@@ -222,7 +222,21 @@ bool GameSystemSceneController::isFirstUpdateSceneNerveNormal() const {
     return isCurrentNerve(GET_NERVE(GameSystemSceneController, GameSystemSceneControllerNormal)) && mSpine->mStep == 1;
 }
 
+#if defined(NEBULA_PS3)
+#include "Game/Util/Ps3Fast.hpp"
+// The host's play sessions (host/session.c): told each time a scene starts; a nonzero answer is the random generator's
+// seed from here on, so a recorded player's run replays the same from that scene's first step.
+extern "C" unsigned nebula_ps3_scene_started(void) __attribute__((weak));
+#endif
 void GameSystemSceneController::startScene() {
+#if defined(NEBULA_PS3)
+    if (nebula_ps3_scene_started) {
+        const unsigned seed = nebula_ps3_scene_started();
+        if (seed != 0) {
+            *MR::ps3RandomSeed() = seed;
+        }
+    }
+#endif
     mScene->start();
     requestChangeNerve(GET_NERVE(GameSystemSceneController, GameSystemSceneControllerNormal));
 }

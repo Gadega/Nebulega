@@ -147,6 +147,11 @@ public:
     f32 mPoseBlendRatio;
     // Every track's frame as a fraction of its length.
     f32 mFrameRatio;
+#if defined(NEBULA_PS3)
+    // updateFrame will set the tracks' clips to this ratio of their lengths: said ahead, so an SPU samples them
+    // while the game's update goes on (Clip::ps3Ahead).
+    void ps3Ahead(f32 frameRatio) const;
+#endif
     // doFreeze asks; the next updateFrame turns it into mIsCaptureFrozen for one calc.
     bool mIsFreezeRequested;
     bool mIsCaptureFrozen;

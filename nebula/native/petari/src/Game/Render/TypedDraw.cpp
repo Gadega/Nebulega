@@ -202,9 +202,46 @@ void TypedDraw::setMaterial(const SiteMaterial& rMaterial) {
     mShader = rMaterial.mShader;
     mState = rMaterial.mState;
     const u32 rows = rMaterial.mRowCount;
+#if defined(NEBULA_PS3)
+    // The same small material set again in the same frame takes the constants it made before: the shadow volumes set
+    // one colour twice a shadow, some 190 times a frame in Honeyhive, each a new copy of the rows and a new record.
+    struct KeptConstants {
+        u32 mFrame, mRows, mCoords, mIndex;
+        f32 mData[4][4];
+        u32 mCoord[4];
+    };
+    static KeptConstants sKept[4];
+    static u32 sKeptNext = 0;
+    const u32 coords = rMaterial.mCoordRows.count();
+    const bool small = rows != 0 && rows <= 4 && coords <= 4;
+    bool found = false;
+    for (u32 k = 0; small && k < 4; k++) {
+        const KeptConstants& rKept = sKept[k];
+        if (rKept.mFrame == Frame::number() && rKept.mRows == rows && rKept.mCoords == coords && memcmp(rKept.mData, rMaterial.constants, rows * 16u) == 0 &&
+            (coords == 0 || memcmp(rKept.mCoord, rMaterial.mCoordRows.data(), coords * sizeof(u32)) == 0)) {
+            mConstants = rKept.mIndex;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        f32 (*pRows)[4] = static_cast< f32 (*)[4] >(Frame::arena(rows * 16u, 16));
+        memcpy(pRows, rMaterial.constants, rows * 16u);
+        mConstants = Frame::addConstants(NEBULA_NONE32, 0, rows, pRows, rMaterial.mCoordRows.data(), rMaterial.mCoordRows.count());
+        if (small) {
+            KeptConstants& rKept = sKept[sKeptNext++ & 3u];
+            rKept.mFrame = Frame::number(), rKept.mRows = rows, rKept.mCoords = coords, rKept.mIndex = mConstants;
+            memcpy(rKept.mData, rMaterial.constants, rows * 16u);
+            if (coords != 0) {
+                memcpy(rKept.mCoord, rMaterial.mCoordRows.data(), coords * sizeof(u32));
+            }
+        }
+    }
+#else
     f32 (*pRows)[4] = static_cast< f32 (*)[4] >(Frame::arena(rows * 16u, 16));
     memcpy(pRows, rMaterial.constants, rows * 16u);
     mConstants = Frame::addConstants(NEBULA_NONE32, 0, rows, pRows, rMaterial.mCoordRows.data(), rMaterial.mCoordRows.count());
+#endif
     if (rMaterial.mTextureCount != 0) {
         const NebulaHostServices* pHost = nebula_host();
         mTable = pHost->texture_table(pHost->user, rMaterial.mTextures, rMaterial.mTextureCount);

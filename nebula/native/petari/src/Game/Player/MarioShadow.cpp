@@ -361,18 +361,78 @@ void CollisionShadow::draw1() const {
 // One draw a polygon, numbered by its triangle (partBase + mPolygonParts), so a polygon in two steps pairs with itself and the
 // host blends its positions and the pass's constants; `sorted` takes the polygons in mSortOrder, `offset` moves them back
 // along the direction. The vertices' texture coordinates are not read (the material projects them).
+// Each polygon is cut to the shadow texture's square (its coordinates 0.5 + dot(axis / 300, p - centre) in [0, 1], a
+// little margin round it): past it the clamped texture is its clear edge, which no pass shows, so the picture is the
+// same and the RSX no longer shades a whole floor triangle (a quarter of the screen in Factory) for a small shadow.
+// gShadowClipOff (host switch shadowclipoff) sends the whole polygons.
+extern "C" {
+int gShadowClipOff = 0;
+}
+
+namespace {
+    // Sutherland-Hodgman against one side: keeps where a + dot(axis, p) * sign >= 0.
+    u32 clipSide(const Vec3f* pIn, u32 count, Vec3f* pOut, const Vec3f& rAxis, f32 base, f32 sign) {
+        u32 n = 0;
+        for (u32 k = 0; k < count; k++) {
+            const Vec3f& a = pIn[k];
+            const Vec3f& b = pIn[k + 1 == count ? 0 : k + 1];
+            const f32 da = (base + rAxis.dot(a)) * sign;
+            const f32 db = (base + rAxis.dot(b)) * sign;
+            if (da >= 0.0f) {
+                pOut[n++] = a;
+            }
+            if ((da >= 0.0f) != (db >= 0.0f)) {
+                const f32 t = da / (da - db);
+                pOut[n++] = Vec3f(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+            }
+        }
+        return n;
+    }
+}  // namespace
+
 void CollisionShadow::sendPolygons(TypedDraw& rDraw, u32 partBase, bool sorted, bool offset) const {
     Vec3f shift(0.0f, 0.0f, 0.0f);
     if (offset) {
         shift = -mDirection * cNum_sendPolygons_f1;
     }
 
+    // u = 0.5 + dot(side, p) - dot(side, centre): kept where -margin <= u <= 1 + margin, the same for up.
+    const f32 margin = 0.02f;
+    const Vec3f side = mProjSide * ::cTexScale;
+    const Vec3f up = mProjUp * ::cTexScale;
+    const f32 su = 0.5f - side.dot(mProjCenter);
+    const f32 sv = 0.5f - up.dot(mProjCenter);
     for (u32 i = 0; i < mPolygonCount; i++) {
-        rDraw.setPart(partBase + getDrawPart(i, sorted));
-        VertexPT* vtx = rDraw.vertices< VertexPT >(mVertsPerPolygon == 4 ? NEBULA_PRIMITIVE_QUADS : NEBULA_PRIMITIVE_TRIANGLES, mVertsPerPolygon);
-        for (u32 j = 0; j < mVertsPerPolygon; j++) {
+        Vec3f poly[16];
+        u32 count = mVertsPerPolygon;
+        for (u32 j = 0; j < count; j++) {
             const Vec3f& point = sorted ? getDrawPos(i, j) : getDrawPos(i * mVertsPerPolygon + j);
-            *vtx++ = {point.x + shift.x, point.y + shift.y, point.z + shift.z, 0.0f, 0.0f};
+            poly[j] = Vec3f(point.x + shift.x, point.y + shift.y, point.z + shift.z);
+        }
+        if (!gShadowClipOff) {
+            Vec3f other[16];
+            count = clipSide(poly, count, other, side, su + margin, 1.0f);
+            count = clipSide(other, count, poly, side, su - 1.0f - margin, -1.0f);
+            count = clipSide(poly, count, other, up, sv + margin, 1.0f);
+            count = clipSide(other, count, poly, up, sv - 1.0f - margin, -1.0f);
+            if (count < 3) {
+                continue;
+            }
+        }
+        rDraw.setPart(partBase + getDrawPart(i, sorted));
+        if (count == mVertsPerPolygon) {
+            VertexPT* vtx = rDraw.vertices< VertexPT >(count == 4 ? NEBULA_PRIMITIVE_QUADS : NEBULA_PRIMITIVE_TRIANGLES, count);
+            for (u32 j = 0; j < count; j++) {
+                *vtx++ = {poly[j].x, poly[j].y, poly[j].z, 0.0f, 0.0f};
+            }
+        } else {
+            // the cut polygon as a fan of triangles
+            VertexPT* vtx = rDraw.vertices< VertexPT >(NEBULA_PRIMITIVE_TRIANGLES, (count - 2) * 3);
+            for (u32 j = 1; j + 1 < count; j++) {
+                *vtx++ = {poly[0].x, poly[0].y, poly[0].z, 0.0f, 0.0f};
+                *vtx++ = {poly[j].x, poly[j].y, poly[j].z, 0.0f, 0.0f};
+                *vtx++ = {poly[j + 1].x, poly[j + 1].y, poly[j + 1].z, 0.0f, 0.0f};
+            }
         }
     }
 }

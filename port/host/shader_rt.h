@@ -112,6 +112,8 @@ struct Rows {
     const float4* rows;
     uint matrix_base, world_base, light_base;
     float4 projection[4];
+    float4 eye_to_world[3]; // with world_fix: world space from eye space (Nebula's world rows remove the view)
+    uint world_fix;
     float4 (*sample)(int map, float2 uv); // pixel programs on the CPU (software backend)
 };
 extern Rows gRows;
@@ -140,9 +142,11 @@ inline Place native_place(float3 pos, uint draw_matrix, uint instance) {
 inline float3 lit_normal(Place p, float3 nrm) { const float3 n = row_times_direction(p.row + 3u, nrm); return dot(n, n) > 0.0f ? normalize(n) : n; }
 inline float3 eye_normal_rigid(Place p, float3 nrm) { return row_times_direction(p.row, nrm); }
 inline float3 eye_normal_skinned(Place p, float3 nrm) { return row_times_direction(p.row + 3u, nrm); }
-inline float3 world_position(Place p, float3 pos) { return row_times_point(p.world_row, float4(pos, 1.0f)); }
-inline float3 world_normal_rigid(Place p, float3 nrm) { return row_times_direction(p.world_row, nrm); }
-inline float3 world_normal_skinned(Place p, float3 nrm) { return row_times_direction(p.world_row + 3u, nrm); }
+inline float3 eye_to_world_point(float3 e) { const float4 h(e, 1.0f); return float3(dot(gRows.eye_to_world[0], h), dot(gRows.eye_to_world[1], h), dot(gRows.eye_to_world[2], h)); }
+inline float3 eye_to_world_direction(float3 n) { return float3(dot(xyz_(gRows.eye_to_world[0]), n), dot(xyz_(gRows.eye_to_world[1]), n), dot(xyz_(gRows.eye_to_world[2]), n)); }
+inline float3 world_position(Place p, float3 pos) { return gRows.world_fix ? eye_to_world_point(p.eye) : row_times_point(p.world_row, float4(pos, 1.0f)); }
+inline float3 world_normal_rigid(Place p, float3 nrm) { return gRows.world_fix ? eye_to_world_direction(row_times_direction(p.row, nrm)) : row_times_direction(p.world_row, nrm); }
+inline float3 world_normal_skinned(Place p, float3 nrm) { return gRows.world_fix ? eye_to_world_direction(row_times_direction(p.row + 3u, nrm)) : row_times_direction(p.world_row + 3u, nrm); }
 inline uint light_count(uint base) { return (uint)gRows.rows[base].x; }
 inline uint light_row(uint base, uint n) { return base + 1u + 4u * n; }
 // Generated shaders pass constant attenuation/diffuse modes. Keep this helper

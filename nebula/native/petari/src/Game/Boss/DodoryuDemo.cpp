@@ -66,6 +66,8 @@ DodoryuDemoOpening::DodoryuDemoOpening(Dodoryu* pHost, const char* pName) : Dodo
 }
 
 void DodoryuDemoOpening::init(const TableIter& /*rIter*/) {
+    MR::prefetchBossBGM(MR::BossBgmID_DodoryuA);
+    MR::prefetchBossBGM(MR::BossBgmID_DodoryuB);  // the boss music read ahead (MR::prefetchStageBGM)
     MR::invalidateClipping(this);
     initNerve(GET_NERVE_ANON(DodoryuDemoOpeningNrvOpeningUnderground));
     MR::initAnimCamera(mHost, &mActorCameraInfo, "OpeningDemo");

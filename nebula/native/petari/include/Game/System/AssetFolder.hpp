@@ -37,6 +37,8 @@ public:
     s32 findFolder(const char* pDirectory) const;
     // The index-th entry of a folder (getEntry(), or an item's mEntry): false past the end.
     bool getItem(s32 folder, u32 index, Item* pItem) const;
+    // That entry's bytes read ahead (GameAssets::prefetch): getItem later finds them in.
+    void prefetchItem(s32 folder, u32 index) const;
     // The folder at "/a/b" below this one as an AssetFolder of its own, in the same block: fatal when there is none.
     AssetFolder* getSubFolder(const char* pPath, NebulaArena* pArena) const;
 

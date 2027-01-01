@@ -18,6 +18,7 @@
 #include "Game/Util/StringUtil.hpp"
 #include "Game/System/NebulaAchievements.hpp"
 #include "Game/Util/Tunable.hpp"
+#include "Game/Util/SoundUtil.hpp"
 
 namespace {
     // Daredevil comets keep their rules (one health, no Life Up).
@@ -776,6 +777,22 @@ namespace MR {
         s32 mask = 1 << bit;
 
         GameDataFunction::setGameEventValue("MessageAlreadyRead", value | mask);
+    }
+
+    void prefetchMorphBGM(s32 type) {
+        // PlayerItemStatus: 1 Hopper, 2 Bee, 3 Teresa (the first change's jingle B), 4 Ice, 5 Fire, 6 Flying (jingle A and
+        // their own music; explain*MarioIfAtFirst's flags).
+        static const char* const cFlags[] = {nullptr, "ホッパーマリオ初変身", "ハチマリオ初変身", "テレサマリオ初変身", "アイスマリオ初変身", "ファイアマリオ初変身", "フライングマリオ初変身"};
+        static const char* const cMusic[] = {nullptr, nullptr, nullptr, nullptr, "BGM_ICE_A", "BGM_FIRE_A", "BGM_FLYING_A"};
+        if (type < 1 || type > 6) {
+            return;
+        }
+        if (!GameDataFunction::isOnGameEventFlag(cFlags[type])) {
+            prefetchStageBGM(type <= 3 ? "BGM_FIRST_MORPH_B" : "BGM_FIRST_MORPH_A");
+        }
+        if (cMusic[type] != nullptr) {
+            prefetchStageBGM(cMusic[type]);
+        }
     }
 
     void explainBeeMarioIfAtFirst() {

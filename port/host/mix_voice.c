@@ -99,6 +99,17 @@ void mix_run_fir(const float* weights, uint32_t reach, float* history, float* sa
     memcpy(history, x + count, reach * sizeof(float));
 }
 
+#if defined(__SPU__)
+#include <spu_mfcio.h>
+/* The mixer SPU's time by stage (decrementer ticks; it counts down): the source (read, resample or oscillator), the filters,
+   the mixing into the buses; and how many voices were oscillators. mixer_spu.c reports them with each job. */
+uint32_t gMixTick[5]; /* [4]: of the source, the reads (read_pcm) */
+uint32_t gMixFlags; /* MixJob.pad[8] from the PPU: bit 0 the old resampler (positions in double precision) */
+#define MIX_TICK() spu_read_decrementer()
+#else
+#define MIX_TICK() 0u
+#endif
+
 /* ---- the source ------------------------------------------------------------------------------------------------------ */
 
 static float gSource[MIX_TAPS + MIX_MAX_SPAN + MIX_TAPS + 16] __attribute__((aligned(16)));
@@ -259,10 +270,58 @@ static void render_source(MixVoice* v, MixState* s, float* out, float (*buses)[M
     const uint32_t needed = (uint32_t)end_position;
     float* x = gSource;
     memcpy(x, s->history, sizeof(s->history));
+#if defined(__SPU__)
+    const uint32_t tr = spu_read_decrementer();
     read_pcm(v, s, x + MIX_TAPS, needed);
+    gMixTick[4] += tr - spu_read_decrementer();
+#else
+    read_pcm(v, s, x + MIX_TAPS, needed);
+#endif
     for (uint32_t k = 0; k < MIX_TAPS; k++) x[MIX_TAPS + needed + k] = 0.0f; /* the taps' reach past the end */
     const double start = s->phase, step = span / MIX_N;
     const float(*kernel)[MIX_TAPS] = gKernel[step <= 1.04 ? 0 : step <= 1.39 ? 1 : step <= 2.08 ? 2 : 3];
+#if defined(__SPU__)
+    if (!(gMixFlags & 1u)) {
+        /* Positions in fixed point (20 fraction bits: the span is at most 1280 + the taps, under 4096), four outputs a
+           step: the double-precision position, its conversions and the row's (several libgcc calls a sample on the SPU,
+           which has no double-to-integer instruction) were 90 % of the mixer (Honeyhive 2026-12-29: 1.1 ms of the
+           2.5 ms subframe). Rows match the double ones to 2^-20 of a sample over the subframe. */
+        const uint32_t stepFx = (uint32_t)(step * 1048576.0 + 0.5);
+        vector unsigned int pos = spu_add(spu_splats((uint32_t)(start * 1048576.0)), ((vector unsigned int){0u, stepFx, 2u * stepFx, 3u * stepFx}));
+        const vector unsigned int step4 = spu_splats(4u * stepFx);
+        static const vector unsigned char kLo = {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23};
+        static const vector unsigned char kHi = {8, 9, 10, 11, 12, 13, 14, 15, 24, 25, 26, 27, 28, 29, 30, 31};
+        static const vector unsigned char kEven = {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27};
+        static const vector unsigned char kOdd = {4, 5, 6, 7, 12, 13, 14, 15, 20, 21, 22, 23, 28, 29, 30, 31};
+        vector float* o = (vector float*)out;
+        for (uint32_t i = 0; i < MIX_N; i += 4) {
+            const vector unsigned int whole = spu_rlmask(pos, -20), row = spu_and(spu_rlmask(pos, -13), 127u);
+            vector float acc[4];
+            for (int l = 0; l < 4; l++) {
+                const float* p = x + spu_extract(whole, l);
+                const vector float* q = (const vector float*)((uintptr_t)p & ~(uintptr_t)15);
+                const int shift = (int)((uintptr_t)p & 15);
+                const vector float* wv = (const vector float*)kernel[spu_extract(row, l)];
+                const vector float q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3], q4 = q[4];
+#define LINE_UP(lo, hi) ((vector float)spu_or(spu_slqwbyte((vector unsigned char)(lo), shift), spu_rlmaskqwbyte((vector unsigned char)(hi), shift - 16)))
+                vector float a = spu_mul(LINE_UP(q0, q1), wv[0]);
+                a = spu_madd(LINE_UP(q1, q2), wv[1], a);
+                a = spu_madd(LINE_UP(q2, q3), wv[2], a);
+                acc[l] = spu_madd(LINE_UP(q3, q4), wv[3], a);
+#undef LINE_UP
+            }
+            /* the four sums side by side */
+            const vector float t0 = spu_add(spu_shuffle(acc[0], acc[1], kLo), spu_shuffle(acc[0], acc[1], kHi));
+            const vector float t1 = spu_add(spu_shuffle(acc[2], acc[3], kLo), spu_shuffle(acc[2], acc[3], kHi));
+            o[i / 4u] = spu_add(spu_shuffle(t0, t1, kEven), spu_shuffle(t0, t1, kOdd));
+            pos = spu_add(pos, step4);
+        }
+        s->last = out[MIX_N - 1u];
+        s->phase = end_position - needed;
+        memcpy(s->history, x + needed, sizeof(s->history));
+        return;
+    }
+#endif
     for (uint32_t i = 0; i < MIX_N; ++i) {
         const double at = start + i * step;
         const uint32_t whole = (uint32_t)at;
@@ -408,6 +467,7 @@ void mix_render(MixEntry* e, float (*buses)[MIX_N]) {
     static float out[MIX_N] __attribute__((aligned(16)));
     MixVoice* v = &e->v;
     MixState* s = &e->s;
+    const uint32_t t0 = MIX_TICK();
     if (v->starting) {
         s->phase = 0.0;
         memset(s->history, 0, sizeof(s->history));
@@ -422,9 +482,17 @@ void mix_render(MixEntry* e, float (*buses)[MIX_N]) {
     } else {
         render_source(v, s, out, buses);
     }
+    const uint32_t t1 = MIX_TICK();
     apply_fir(v, s, out);
     apply_iir(v, s, out);
+    const uint32_t t2 = MIX_TICK();
     if (v->panner) mix_panner(v, out, buses);
     else mix_sends(v, out, buses);
     if (!v->paused) v->starting = 0;
+#if defined(__SPU__)
+    const uint32_t t3 = MIX_TICK();
+    gMixTick[0] += t0 - t1, gMixTick[1] += t1 - t2, gMixTick[2] += t2 - t3, gMixTick[3] += v->format == 2;
+#else
+    (void)t0, (void)t1, (void)t2;
+#endif
 }

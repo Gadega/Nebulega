@@ -7,6 +7,7 @@
 #include "Game/Scene/SceneObjHolder.hpp"
 #include "Game/System/NebulaFrameClock.hpp"
 #include "Game/Util.hpp"
+#include "Game/Util/SoundUtil.hpp"
 #include "Game/Util/Tunable.hpp"
 #include "Game/System/LumaCore.hpp"
 
@@ -86,6 +87,12 @@ void EarthenPipe::init(const TableIter& rIter) {
     MR::getPlacementArg1NoInit(rIter, &mVertExitForce);
     MR::getPlacementArg2NoInit(rIter, &mPipeMode);
     MR::getPlacementArg4NoInit(rIter, &mMusicChangeIdx);
+    if (mMusicChangeIdx >= 0) { // the music this pipe starts read ahead (MR::prefetchStageBGMID): read at the change it was a hitch
+        const u32 bgmId = AudStageBgmTable::getBgmId(MR::getCurrentStageName(), mMusicChangeIdx);
+        if (bgmId != static_cast< u32 >(-1)) {
+            MR::prefetchStageBGMID(bgmId);
+        }
+    }
     MR::getPlacementArg5NoInit(rIter, &mMusicState);
     MR::getPlacementArg6NoInit(rIter, &mIsIgnoreGravity);
     s32 colorFrame = 0;

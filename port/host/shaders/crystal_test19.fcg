@@ -1,0 +1,15 @@
+/* Debug (opt crystaltest 19), added to test 5's picture: 17 a constant (0.1, 0.2, 0.3), 18 uv1/4 and uv0/4 with a zero-weighted
+   fetch by uv0, 19 uv1/4 with a zero-weighted fetch by uv1.xy, 20 the vertex colour / 4. */
+#define MODE 19
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) {
+#if MODE == 17
+ outColor=float4(0.1,0.2,0.3,1.0);
+#elif MODE == 18
+ outColor=float4(saturate(float3(i.uv1.xy,i.uv0.x)*0.25)+tex2D(tex1,i.uv0).rgb*0.001,1.0);
+#elif MODE == 19
+ outColor=float4(saturate(i.uv1*0.25)+tex2D(tex1,i.uv1.xy).rgb*0.001,1.0);
+#else
+ outColor=float4(saturate(i.color.rgb*0.25),1.0);
+#endif
+}

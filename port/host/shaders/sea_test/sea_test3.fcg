@@ -1,0 +1,23 @@
+/* debug (opt seatest 3, 2026-12-29): Good Egg's sea of clouds p6fff4d9e9a32e085 with its inputs, showing
+   1: frac of the projected coordinate uv0.xy / uv0.z (smooth = coordinates fine), 2: texture 0 alone at it,
+   3: frac(uv0.z / 4096) and frac(uv2.xy / uv2.z) */
+struct Varyings {
+    float4 color : COLOR0;
+    float3 uv0 : TEXCOORD0;
+    float2 uv1 : TEXCOORD1;
+    float3 uv2 : TEXCOORD2;
+};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform sampler2D tex2 : TEXUNIT2, out float4 outColor : COLOR) {
+    const float2 p0 = i.uv0.z != 0.0 ? i.uv0.xy / i.uv0.z : i.uv0.xy;
+    const float2 p2 = i.uv2.z != 0.0 ? i.uv2.xy / i.uv2.z : i.uv2.xy;
+    float4 c;
+#if 3 == 1
+    c = float4(frac(p0), 0.0, 1.0);
+#elif 3 == 2
+    c = float4(tex2D(tex0, p0).rgb, 1.0);
+#else
+    c = float4(frac(i.uv0.z / 4096.0), frac(p2), 1.0);
+#endif
+    if (i.color.a + i.uv1.x + tex2D(tex1, i.uv1).r + tex2D(tex2, p2).r + tex2D(tex0, p0).g > 1.0e30) c = float4(1.0, 0.0, 1.0, 1.0);
+    outColor = c;
+}

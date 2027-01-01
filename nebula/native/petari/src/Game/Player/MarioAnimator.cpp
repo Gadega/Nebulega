@@ -25,6 +25,9 @@
 #include "Game/Util/StringUtil.hpp"
 #include <nebula_geometry.hpp>
 #include "Game/Util/Tunable.hpp"
+#if defined(NEBULA_PS3)
+extern "C" int smg_mirror_view(void) __attribute__((weak));
+#endif
 
 NEBULA_TUNABLE_NAMED(f32, cNum_targetWeight_f1, "targetWeight.f1", 0.5f);
 NEBULA_TUNABLE_NAMED(f32, cNum_targetWeight_f2, "targetWeight.f2", 0.5f);
@@ -952,10 +955,19 @@ void MarioAnimator::calc() {
     }
 }
 
+#if defined(NEBULA_PS3)
+// The host's play sessions (host/session.c): Mario's animation changes, to find a moment of a recorded run (a wall slide).
+extern "C" void nebula_ps3_mario_anim(const char* pName) __attribute__((weak));
+#endif
 void MarioAnimator::change(const char* pName) {
     if (mActor->mAnimationFrozen) {
         return;
     }
+#if defined(NEBULA_PS3)
+    if (nebula_ps3_mario_anim) {
+        nebula_ps3_mario_anim(pName);
+    }
+#endif
 
     if (isTeresaClear()) {
         mXanimePlayer->changeAnimation(pName);
@@ -1225,6 +1237,11 @@ void MarioAnimator::switchMirrorMode() {
     PlayerModel* model = static_cast< PlayerModel* >(MR::getModel(mActor));
     if (isMirrorAnimation()) {
         u32* modelFlags = (u32*)&model->mFlags;
+#if defined(NEBULA_PS3)
+        // The Wii's flag here is not this port's ModelFlag_NoView: set, his world-space joints were drawn as eye space
+        // and his body left the screen in the mirrored wall slide (Sweet Sweet's right wall, 2026-12-29). opt mirrorview 1.
+        if (!(smg_mirror_view && smg_mirror_view()))
+#endif
         *modelFlags |= 1;
         XjointTransform* jt = mXanimePlayer->mCore->getJointTransform(0);
         Vec3f mirrorScale;

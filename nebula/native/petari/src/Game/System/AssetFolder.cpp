@@ -164,6 +164,13 @@ bool AssetFolder::getItem(s32 folder, u32 index, Item* pItem) const {
     return true;
 }
 
+void AssetFolder::prefetchItem(s32 folder, u32 index) const {
+    NebulaAssetEntry entry;
+    if (child(folder, index, &entry) && entry.length != 0 && entry.folder == 0) {
+        GameAssets::prefetch(mBytes + (entry.position - mPosition), entry.length);
+    }
+}
+
 const char* AssetFolder::getName() const {
     NebulaAssetEntry self;
     return entryOf(mEntry, &self) ? self.name : "";

@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "nebula_cooked_texture.h"
 #if defined(__PPU__)
 #include <sys/file.h> /* sysLv2Fs*: lv2 syscalls, no module needed */
 #include <sys/memory.h>
@@ -30,6 +31,7 @@
 #include <sys/process.h>
 #include <sys/systime.h>
 #include <sys/thread.h>
+#include <sys/sem.h>
 #include <sysutil/sysutil.h>
 #include <lv2/memory.h>
 #include <lv2/sysfs.h>
@@ -80,7 +82,7 @@ static volatile uint64_t gExitStartedUs; /* independent watchdog bounds shutdown
 static char gLastStep[96];
 static uint32_t gFrames; /* frames begun (frame_begun) */
 /* The game's last call into the host (the watchdog prints it): any, and the last that is not the clock, heap or log. */
-static const char* volatile gSvcLast = "none";
+const char* volatile gSvcLast = "none"; /* render_rsx.c's sampler reads it */
 static const char* volatile gSvcLastMain = "none";
 static volatile uint32_t gSvcLastMainFrame;
 #define SVC_AT(name, main) (gSvcLast = (name), (main) ? (gSvcLastMain = (name), gSvcLastMainFrame = gFrames) : 0)
@@ -121,6 +123,10 @@ static volatile uint64_t gProfTls;
 static void* volatile gProfStack[PROF_DEPTH];
 static volatile uint32_t gProfDepth;
 static volatile int gProfPhase = -1;
+/* The render thread's own stack (host files built with -finstrument-functions too): the [rprof] lines. */
+static volatile uint64_t gProfTlsR;
+static void* volatile gProfStackR[PROF_DEPTH];
+static volatile uint32_t gProfDepthR;
 #endif
 __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void* fn, void* site) {
     (void)site;
@@ -134,6 +140,10 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_enter(void* fn, 
         const uint32_t d = gProfDepth;
         if (d < PROF_DEPTH) gProfStack[d] = fn;
         gProfDepth = d + 1;
+    } else if (tls == gProfTlsR) {
+        const uint32_t d = gProfDepthR;
+        if (d < PROF_DEPTH) gProfStackR[d] = fn;
+        gProfDepthR = d + 1;
     }
 #endif
 }
@@ -143,6 +153,7 @@ __attribute__((no_instrument_function)) void __cyg_profile_func_exit(void* fn, v
     uint64_t tls;
     __asm__ volatile("mr %0, 13" : "=r"(tls));
     if (tls == gProfTls && gProfDepth) gProfDepth--;
+    else if (tls == gProfTlsR && gProfDepthR) gProfDepthR--;
 #endif
 }
 #endif
@@ -212,8 +223,30 @@ static void log_put(const char* line) {
 #else
 void log_flush_now(void) { if (gLogFile) fflush(gLogFile); }
 #endif
+#if defined(__PPU__)
+/* The PS3 Lab link (lab.c): on only in the lab's own runs. */
+int lab_start(void);
+int lab_on(void);
+void lab_write(const char* line);
+void lab_mark(const char* name);
+void lab_frame(void);
+int lab_quit(void);
+int lab_poll(char* out, unsigned size);
+void lab_done(int code);
+struct Ps3Pad;
+void lab_pad(struct Ps3Pad* pad);
+#endif
+/* Play sessions (session.c). */
+int session_boot(void);
+int session_mode(void);
+void session_step(void);
+void session_input(NebulaInputSample* sample);
+void session_save_copy(const char* name, const void* data, uint32_t size);
+int session_save_read(const char* name, void* data, uint32_t cap, uint32_t* len);
 static void plat_write_log(const char* line) {
 #if defined(__PPU__)
+    /* Draw dumps stay on the disc: thousands of lines a frame would bury the lab's link. */
+    if (lab_on() && strncmp(line, "[draws]", 7) && strncmp(line, "[rsx-draw]", 10) && strncmp(line, "[dump]", 6)) lab_write(line);
     if (gLogFile && gEarlyStepsLen) { /* the steps before the log opened */
         const size_t n = gEarlyStepsLen;
         gEarlyStepsLen = 0;
@@ -422,15 +455,18 @@ static uint64_t gMapBytes; /* asset_map copies held (never given back on the PS3
 /* Physical memory as lv2 counts it, the malloc heap, the arenas and the asset copies, in KB. */
 void nebula_lazy_report(char* out, uint32_t size); /* the game's lazy folders (GameAssets.cpp) */
 void nebula_arena_report(char* out, uint32_t size); /* the game's arenas (NebulaArena.cpp) */
+void smg_big_report(char* out, size_t size);
 static void mem_report(char* out, size_t size) {
     struct { uint32_t total, available; } info = {0, 0};
+    char big[360];
+    smg_big_report(big, sizeof(big));
     lv2syscall1(SYSCALL_MEMORY_GET_USER_MEMORY_SIZE, (uint64_t)(uintptr_t)&info);
     struct mallinfo mi = mallinfo();
     char r[320];
     render_mem_report(r, sizeof(r));
-    snprintf(out, size, "memory: %u of %u KB free; heap %u KB from the system, %u KB in use; arenas %d MB; asset copies %llu KB; game heap %lld KB; private copies %lld KB; %s",
+    snprintf(out, size, "memory: %u of %u KB free; heap %u KB from the system, %u KB in use; arenas %d MB; asset copies %llu KB; game heap %lld KB; private copies %lld KB; %s; %s",
              info.available >> 10, info.total >> 10, (unsigned)mi.arena >> 10, (unsigned)mi.uordblks >> 10, gMappedCount,
-             (unsigned long long)(gMapBytes >> 10), (long long)(gHeapLive >> 10), (long long)(gPrivateLive >> 10), r);
+             (unsigned long long)(gMapBytes >> 10), (long long)(gHeapLive >> 10), (long long)(gPrivateLive >> 10), big, r);
 }
 
 static const void* plat_map(uint64_t position, uint64_t size) {
@@ -664,6 +700,45 @@ static int store_open(const char* path) {
     return 1;
 }
 
+/* ---- the Decomp Room (debug menu > Warp): the garden with test objects --------------------------------------------
+ * tools/decomp_room.py writes host/decomp_room.h: tables that replace four of /StageData/PeachCastleGardenGalaxy's (its
+ * layer A objects, start points, rail 0). The game mounts that folder whole (AssetFolder: one asset_map_private, the
+ * files found by their place in it), so while the room is on, the folder is served longer by the new tables, laid
+ * after its own bytes, and the replaced files' entries point there. Nothing of game.pak changes; the room is offered
+ * only when the store's four files are the ones the tables were made from (size and CRC). */
+#if __has_include("decomp_room.h") /* generated from the game's files: never published (no game data in the repo) */
+#include "decomp_room.h"
+#define ROOM_BUILT 1
+#else
+#define ROOM_BUILT 0
+#define ROOM_FOLDER "/StageData/PeachCastleGardenGalaxy"
+#define ROOM_FILES 1
+#define ROOM_LEGEND 1
+static const struct { const char* path; const unsigned char* data; unsigned size; unsigned was_size, was_crc; } kRoomFiles[1] = {{"", 0, 0, 0, 0}};
+static const char* const kRoomLegend[1] = {""};
+#endif
+/* zlib's crc32 (the generator's zlib.crc32), bit by bit: four small tables, once per start. */
+static uint32_t room_crc32(const uint8_t* p, uint32_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+int host_read_asset(const char* path, uint8_t** data, uint32_t* size);
+static int gRoomReady, gRoomPending, gRoomActive, gRoomEntered;
+static int32_t gRoomFolder = -1, gRoomNode[ROOM_FILES];
+static uint64_t gRoomFolderPos, gRoomFolderSize, gRoomAt[ROOM_FILES], gRoomExtra;
+
+static int room_file(int32_t index) {
+    if (!gRoomActive) return -1;
+    for (int k = 0; k < ROOM_FILES; k++)
+        if (gRoomNode[k] == index) return k;
+    return -1;
+}
+static int room_folder(int32_t index) { return gRoomActive && index == gRoomFolder; }
+
 static int entry_out(int32_t index, NebulaAssetEntry* out) {
     if (index < 0 || (uint32_t)index >= gCount) return 0;
     const StoreNode* n = &gNodes[index];
@@ -675,6 +750,11 @@ static int entry_out(int32_t index, NebulaAssetEntry* out) {
     out->length = (uint32_t)n->size;
     out->position = n->position;
     out->children = out->folder ? n->children : 0;
+    if (gRoomActive) {
+        const int k = room_file(index);
+        if (k >= 0) out->length = kRoomFiles[k].size, out->position = gRoomAt[k];
+        else if (room_folder(index)) out->length = (uint32_t)(gRoomFolderSize + gRoomExtra);
+    }
     return 1;
 }
 
@@ -720,6 +800,70 @@ static int store_find(const char* path, NebulaAssetEntry* out) {
     if (folderOnly && (gNodes[node].flags & 1u) == 0) return 0;
     return entry_out((int32_t)node, out);
 }
+/* The room's bytes of the folder past its own (offset from the folder's start): zeros and the new tables. */
+static void room_fill(uint8_t* dst, uint64_t offset, uint64_t size) {
+    memset(dst, 0, (size_t)size);
+    for (int k = 0; k < ROOM_FILES; k++) {
+        const uint64_t at = gRoomAt[k] - gRoomFolderPos, end = at + kRoomFiles[k].size;
+        const uint64_t lo = offset > at ? offset : at, hi = offset + size < end ? offset + size : end;
+        if (lo < hi) memcpy(dst + (lo - offset), kRoomFiles[k].data + (lo - at), (size_t)(hi - lo));
+    }
+}
+/* A read of a room file or of the room's folder: the bytes read, -1 on a failure; -2 when `file` is neither. */
+static int64_t room_read(int32_t file, uint64_t offset, uint64_t size, void* dst) {
+    const int k = room_file(file);
+    if (k >= 0) {
+        if (offset > kRoomFiles[k].size) return -1;
+        if (size > kRoomFiles[k].size - offset) size = kRoomFiles[k].size - offset;
+        memcpy(dst, kRoomFiles[k].data + offset, (size_t)size);
+        return (int64_t)size;
+    }
+    if (!room_folder(file)) return -2;
+    const uint64_t total = gRoomFolderSize + gRoomExtra;
+    if (offset > total) return -1;
+    if (size > total - offset) size = total - offset;
+    uint64_t own = offset < gRoomFolderSize ? gRoomFolderSize - offset : 0;
+    if (own > size) own = size;
+    if (own && !store_read_at(gRoomFolderPos + offset, dst, (size_t)own)) return -1;
+    if (size > own) room_fill((uint8_t*)dst + own, offset + own, size - own);
+    return (int64_t)size;
+}
+static void room_init(void) {
+    NebulaAssetEntry e;
+    gRoomReady = 0;
+    if (!ROOM_BUILT) {
+        host_logf("[room] built without host/decomp_room.h (tools/decomp_room.py): no Decomp Room");
+        return;
+    }
+    if (!store_find(ROOM_FOLDER, &e) || !e.folder) {
+        host_logf("[room] %s is not in the store: no Decomp Room", ROOM_FOLDER);
+        return;
+    }
+    gRoomFolder = e.index, gRoomFolderPos = gNodes[e.index].position, gRoomFolderSize = gNodes[e.index].size;
+    uint64_t at = (gRoomFolderSize + 31u) & ~(uint64_t)31u;
+    for (int k = 0; k < ROOM_FILES; k++) {
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", ROOM_FOLDER, kRoomFiles[k].path);
+        NebulaAssetEntry f;
+        uint8_t* own = NULL;
+        uint32_t size = 0;
+        const int same = store_find(path, &f) && !f.folder && f.length == kRoomFiles[k].was_size &&
+                         host_read_asset(path, &own, &size) && room_crc32(own, size) == kRoomFiles[k].was_crc;
+        free(own);
+        if (!same) {
+            host_logf("[room] %s is not the one the room was made from: no Decomp Room", path);
+            return;
+        }
+        gRoomNode[k] = f.index;
+        gRoomAt[k] = gRoomFolderPos + at;
+        at += (kRoomFiles[k].size + 31u) & ~31u;
+    }
+    gRoomExtra = at - gRoomFolderSize;
+    gRoomReady = 1;
+    host_logf("[room] Decomp Room ready: %d tables, %llu bytes after %s", ROOM_FILES, (unsigned long long)gRoomExtra, ROOM_FOLDER);
+}
+int debug_room_ready(void) { return gRoomReady; }
+
 #if defined(__PPU__)
 /* movie.c: where a movie lies in the store, read with a file handle of its own */
 int host_movie_locate(const char* name, uint64_t* position, uint32_t* length) {
@@ -776,14 +920,107 @@ int smg_store_extent(int32_t file, uint64_t* position, uint64_t* size) {
 uint32_t smg_store_count(void) { return gCount; }
 const char* smg_store_name(int32_t file) { return file >= 0 && (uint32_t)file < gCount ? gNames + gNodes[file].name : ""; }
 
+/* [slow-read]: a game-thread read of the store over 5 ms (frame, file, KB, ms): what a hitch in play waited for. */
+static void slow_read_note(int32_t file, uint64_t bytes, uint64_t t0, const char* how) {
+    const uint64_t dt = ledger_now() - t0;
+    if (dt > 5000000ull && ledger_mine()) {
+        static uint32_t sCount;
+        if (sCount++ < 400)
+            host_logf("[slow-read] frame %u %s %s: %llu KB in %.1f ms", gFrames, how, gNames + gNodes[file].name,
+                      (unsigned long long)(bytes >> 10), dt / 1e6);
+    }
+}
+/* Store reads off the game thread (2026-12-29): the game's lazy folders read ahead (GameAssets::prefetch), one worker
+   thread, a few requests at a time. A new song's 1 MB page of JaiSeq read when the music started cost the game thread
+   30-70 ms in play (Honeyhive 13 s in, after the intro). smg_async_read gives a ticket (0: none free, or the Decomp
+   Room's files: the caller reads it itself); smg_async_poll answers 1 done, -1 failed, 0 not yet (done and failed free
+   the ticket); smg_async_wait waits for the answer. opt asyncreadoff 1: no tickets (every page read when touched). */
+int gAsyncReadOff;
+int gBgmNames; /* opt bgmnames 1: SoundUtil.cpp logs each music name's sound and sequence at the next stage start ([bgm-name]) */
+int gPageCheck; /* opt pagecheck 1: GameAssets.cpp compares each page read in parts with the store once it is in ([page-check]) */
+int gPartialPageOff; /* opt partialpageoff 1: a lazy page not read yet is read whole where the game needs it (GameAssets.cpp ensure) */
+#if defined(__PPU__)
+#define ASYNC_READS 16
+typedef struct AsyncRead { int32_t file; uint64_t offset; uint32_t size; void* dst; volatile int state; } AsyncRead; /* 0 free 1 queued 2 reading 3 done 4 failed */
+static AsyncRead gAsync[ASYNC_READS];
+static sys_sem_t gAsyncSem;
+static int gAsyncReady;
+static uint32_t gAsyncDone, gAsyncKB;
+static void async_main(void* arg) {
+    (void)arg;
+    for (;;) {
+        if (sysSemWait(gAsyncSem, 0) != 0) { sysUsleep(1000); continue; }
+        for (int k = 0; k < ASYNC_READS; k++) {
+            AsyncRead* r = &gAsync[k];
+            if (r->state != 1) continue;
+            r->state = 2;
+            const StoreNode* n = &gNodes[r->file];
+            const uint64_t t0 = plat_now_ns();
+            const int ok = r->offset <= n->size && r->size <= n->size - r->offset && store_read_at(n->position + r->offset, r->dst, r->size);
+            __sync_synchronize();
+            r->state = ok ? 3 : 4;
+            gAsyncDone++, gAsyncKB += r->size >> 10;
+            host_logf("[async-read] %s: %u KB at %llu in %.1f ms%s", gNames + n->name, r->size >> 10, (unsigned long long)r->offset,
+                      (plat_now_ns() - t0) / 1e6, ok ? "" : " FAILED");
+        }
+    }
+}
+int smg_async_read(int32_t file, uint64_t offset, uint32_t size, void* dst) {
+    if (gAsyncReadOff || gRoomActive || file < 0 || (uint32_t)file >= gCount) return 0;
+    if (!gAsyncReady) {
+        sys_sem_attr_t attr = {SYS_SEM_ATTR_PROTOCOL, SYS_SEM_ATTR_PSHARED, 0, 0, 0, "smgread"};
+        static sys_ppu_thread_t t;
+        if (sysSemCreate(&gAsyncSem, &attr, 0, 1 << 20) != 0) return 0;
+        if (sysThreadCreate(&t, async_main, NULL, 1200, 64 * 1024, 0, (char*)"smg-asyncread") != 0) return 0;
+        gAsyncReady = 1;
+    }
+    for (int k = 0; k < ASYNC_READS; k++) {
+        AsyncRead* r = &gAsync[k];
+        if (r->state != 0) continue;
+        r->file = file, r->offset = offset, r->size = size, r->dst = dst;
+        __sync_synchronize();
+        r->state = 1;
+        sysSemPost(gAsyncSem, 1);
+        return k + 1;
+    }
+    return 0;
+}
+int smg_async_poll(int ticket) {
+    if (ticket < 1 || ticket > ASYNC_READS) return -1;
+    AsyncRead* r = &gAsync[ticket - 1];
+    const int st = r->state;
+    if (st == 3 || st == 4) {
+        __sync_synchronize();
+        r->state = 0;
+        return st == 3 ? 1 : -1;
+    }
+    return 0;
+}
+int smg_async_wait(int ticket) {
+    int r;
+    while ((r = smg_async_poll(ticket)) == 0) sysUsleep(500);
+    return r;
+}
+#else
+int smg_async_read(int32_t file, uint64_t offset, uint32_t size, void* dst) { (void)file, (void)offset, (void)size, (void)dst; return 0; }
+int smg_async_poll(int ticket) { (void)ticket; return -1; }
+int smg_async_wait(int ticket) { (void)ticket; return -1; }
+#endif
 static int32_t svc_asset_read(void* user, int32_t file, uint64_t offset, uint32_t size, void* dst) {
     SVC_AT("asset_read", 1);
     (void)user;
     if (file < 0 || (uint32_t)file >= gCount) return -1;
+    if (gRoomActive) {
+        const int64_t r = room_read(file, offset, size, dst);
+        if (r != -2) return (int32_t)r;
+    }
     const StoreNode* n = &gNodes[file];
     if (offset > n->size) return -1;
     if (size > n->size - offset) size = (uint32_t)(n->size - offset);
-    return store_read_at(n->position + offset, dst, size) ? (int32_t)size : -1;
+    const uint64_t t0 = ledger_now();
+    const int ok = store_read_at(n->position + offset, dst, size);
+    slow_read_note(file, size, t0, "read");
+    return ok ? (int32_t)size : -1;
 }
 
 /* The file's bytes for the process's life: mapped on Linux, read into memory on the PS3. */
@@ -791,6 +1028,13 @@ static const void* svc_asset_map(void* user, int32_t file) {
     SVC_AT("asset_map", 1);
     (void)user;
     if (file < 0 || (uint32_t)file >= gCount) return NULL;
+    if (room_file(file) >= 0 || room_folder(file)) { /* the room's: a copy for the process's life (a few KB) */
+        NebulaAssetEntry e;
+        entry_out(file, &e);
+        uint8_t* m = malloc(e.length ? e.length : 1);
+        if (m && room_read(file, 0, e.length, m) != (int64_t)e.length) { free(m); m = NULL; }
+        return m;
+    }
     const StoreNode* n = &gNodes[file];
     if (n->size == 0) return gNames; /* any valid address */
     /* Sound files (.aw wave groups, 75 MB by File Select; .ast music streams, 5-9 MB each): never in memory. Their
@@ -823,8 +1067,67 @@ static const void* svc_asset_map(void* user, int32_t file) {
 #define PRIVATE_PAGES_MIN (256u << 10)
 #define PRIVATE_SLOTS 2048
 static struct { uintptr_t addr; size_t size; } gPrivatePages[PRIVATE_SLOTS];
+/* The smaller copies (under PRIVATE_PAGES_MIN) in 1 MB pages of their own, one after the other in a page, the page given
+   back to the system when its last copy goes (2026-12-29): in the heap, a galaxy's small copies left holes between the
+   blocks that stay, and after 18 galaxies in a row the heap held 62 MB from the system for 48 MB in use; Freezeflame
+   then had 1.4 MB free and its arena's next megabyte failed (a fresh boot there: 33-41 MB free). opt zoneoff 1: the heap. */
+#define ZONE_PAGE (1u << 20)
+#define ZONE_PAGES 256
+#define ZONE_HEAD 32u
+int gZoneOff;
+static struct { uintptr_t addr; uint32_t used, live; } gZone[ZONE_PAGES];
+static uint32_t gZoneBytes, gZonePages, gZonePagesPeak, gZoneFallbacks;
+static void* zone_alloc(size_t size) {
+#if defined(__PPU__)
+    const uint32_t need = (uint32_t)((size + ZONE_HEAD + 31u) & ~(size_t)31u);
+    if (gZoneOff || need > ZONE_PAGE) return NULL;
+    int at = -1, empty = -1;
+    for (int i = 0; i < ZONE_PAGES && at < 0; i++) {
+        if (gZone[i].addr && gZone[i].used + need <= ZONE_PAGE) at = i;
+        else if (!gZone[i].addr && empty < 0) empty = i;
+    }
+    if (at < 0) {
+        sys_mem_addr_t a = 0;
+        if (empty < 0 || sysMemoryAllocate(ZONE_PAGE, SYS_MEMORY_PAGE_SIZE_1M, &a) != 0 || !a) { gZoneFallbacks++; return NULL; }
+        at = empty, gZone[at].addr = (uintptr_t)a, gZone[at].used = 0, gZone[at].live = 0;
+        if (++gZonePages > gZonePagesPeak) gZonePagesPeak = gZonePages;
+    }
+    uint8_t* block = (uint8_t*)(gZone[at].addr + gZone[at].used);
+    ((uint32_t*)block)[0] = need;
+    gZone[at].used += need, gZone[at].live++;
+    gZoneBytes += need;
+    return block + ZONE_HEAD;
+#else
+    (void)size;
+    return NULL;
+#endif
+}
+static int zone_page(const void* m) {
+    const uintptr_t p = (uintptr_t)m;
+    for (int i = 0; i < ZONE_PAGES; i++)
+        if (gZone[i].addr && p >= gZone[i].addr && p < gZone[i].addr + ZONE_PAGE) return i;
+    return -1;
+}
+static uint32_t zone_size(const void* m) { return ((const uint32_t*)((const uint8_t*)m - ZONE_HEAD))[0]; }
+static int zone_free(void* m) {
+    const int i = zone_page(m);
+    if (i < 0) return 0;
+    gZoneBytes -= zone_size(m);
+#if defined(__PPU__)
+    if (--gZone[i].live == 0) {
+        sysMemoryFree((sys_mem_addr_t)gZone[i].addr);
+        gZone[i].addr = 0, gZone[i].used = 0;
+        gZonePages--;
+    }
+#endif
+    return 1;
+}
 static void* private_alloc(uint64_t size) {
 #if defined(__PPU__)
+    if (size < PRIVATE_PAGES_MIN) {
+        void* z = zone_alloc((size_t)(size ? size : 1));
+        if (z) return z;
+    }
     if (size >= PRIVATE_PAGES_MIN) {
         const size_t bytes = ((size_t)size + 0xFFFFu) & ~(size_t)0xFFFFu;
         for (int i = 0; i < PRIVATE_SLOTS; i++)
@@ -843,12 +1146,222 @@ static int private_slot(const void* m) {
         if (gPrivatePages[i].addr && gPrivatePages[i].addr == (uintptr_t)m) return i;
     return -1;
 }
+#if defined(__PPU__)
+static int64_t punch_size(const void* m);
+#endif
 static size_t private_size(void* m) {
+    if (zone_page(m) >= 0) return zone_size(m);
+#if defined(__PPU__)
+    { const int64_t p = punch_size(m); if (p >= 0) return (size_t)p; }
+#endif
     const int i = private_slot(m);
     return i >= 0 ? gPrivatePages[i].size : malloc_usable_size(m);
 }
+/* Punched copies (opt texpunch 1, 2026-12-29). An ObjectData folder's private copy goes on 64 KB pages of its own,
+   mapped one after another in an address range of ours, so the pages holding nothing but texture pixels can be given back
+   once the renderer has the texture (it keeps its own copy from registration on: render_core.c keep_source). The cook
+   keeps the disc's CMPR textures as RGBA8 records (4-8x their size on the RSX), about half of each model file: Gusty
+   Garden held 81 MB of private copies when the 18-galaxy replay ran out of memory entering it (1.4 MB free). A page given
+   back is mapped to one shared filler page when lv2 lets it (a stray read finds zeros, not a fault), and comes back, read
+   again from the store, when anything asks for its bytes (smg_bytes_present: the texture services before they read, the
+   normal-map objects' colour swap). Never punched: records of layout L8 (FurLengthMap reads them), page headers. */
+int gTexPunch = 1; /* opt texpunch: on by default since lab233/238 (galaxies 0-19 with no crash, Gusty low 1.4 -> 18.5 MB; Good Egg and Gusty shots texpunch 0/1 the same, one Gusty shot a frame apart). 0: off */
+#if defined(__PPU__)
+#define PUNCH_PAGE (64u << 10)
+#define PUNCH_PAGES 4096u /* 256 MB of addresses */
+#define PUNCH_COPIES 768
+static uintptr_t gPunchBase;
+static int gPunchState; /* 0 untried, 1 ready, -1 refused */
+static uint32_t gPunchMem[PUNCH_PAGES]; /* the memory mapped at each page: 0 none, gPunchFiller the filler */
+static uint8_t gPunchUsed[PUNCH_PAGES], gPunchHole[PUNCH_PAGES];
+static sys_mem_id_t gPunchFiller;
+static int gPunchFillerOk = -1; /* -1 untried */
+static struct { uint32_t first, pages, size; uint64_t position; } gPunchCopy[PUNCH_COPIES];
+static uint32_t gPunchHoles, gPunchHolesPeak, gPunchRestored, gPunchFails, gPunchCopies;
+static volatile int gPunchLock;
+static void punch_lock(void) { while (__sync_lock_test_and_set(&gPunchLock, 1)) {} }
+static void punch_unlock(void) { __sync_lock_release(&gPunchLock); }
+static int punch_ready(void) {
+    if (gPunchState) return gPunchState > 0;
+    sys_mem_addr_t a = 0;
+    const s32 r = sysMMapperAllocateAddress((size_t)PUNCH_PAGES * PUNCH_PAGE, SYS_MEMORY_PAGE_SIZE_64K | SYS_MEMORY_ACCESS_RIGHT_ANY, 0x10000000u, &a);
+    gPunchState = r == 0 && a ? 1 : -1;
+    gPunchBase = (uintptr_t)a;
+    host_logf("[punch] address range at %08x (%d)", (unsigned)a, (int)r);
+    return gPunchState > 0;
+}
+static int punch_copy_of(uintptr_t p) {
+    for (int i = 0; i < PUNCH_COPIES; i++)
+        if (gPunchCopy[i].pages && p >= gPunchBase + (uintptr_t)gPunchCopy[i].first * PUNCH_PAGE &&
+            p < gPunchBase + (uintptr_t)(gPunchCopy[i].first + gPunchCopy[i].pages) * PUNCH_PAGE) return i;
+    return -1;
+}
+static void punch_unmap_page(uint32_t page) {
+    if (!gPunchMem[page]) return;
+    sys_mem_id_t id = 0;
+    sysMMapperUnmapMemory((sys_mem_addr_t)(gPunchBase + (uintptr_t)page * PUNCH_PAGE), &id);
+    if (gPunchMem[page] != gPunchFiller || !gPunchHole[page]) sysMMapperFreeMemory(id);
+    gPunchMem[page] = 0;
+}
+static int punch_map_new(uint32_t page) {
+    sys_mem_id_t id = 0;
+    if (sysMMapperAllocateMemory(PUNCH_PAGE, SYS_MEMORY_PAGE_SIZE_64K, &id) != 0) return 0;
+    if (sysMMapperMapMemory((sys_mem_addr_t)(gPunchBase + (uintptr_t)page * PUNCH_PAGE), id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+        sysMMapperFreeMemory(id);
+        return 0;
+    }
+    gPunchMem[page] = id;
+    return 1;
+}
+static void punch_free_pages(uint32_t first, uint32_t pages) {
+    for (uint32_t k = first; k < first + pages; k++) {
+        punch_unmap_page(k);
+        if (gPunchHole[k]) gPunchHole[k] = 0, gPunchHoles--;
+        gPunchUsed[k] = 0;
+    }
+}
+/* size bytes on fresh pages, or NULL (the caller takes the usual way) */
+static void* punch_alloc(uint64_t size, uint64_t position) {
+    if (!gTexPunch || size < PRIVATE_PAGES_MIN) return NULL;
+    punch_lock();
+    void* out = NULL;
+    if (punch_ready()) {
+        const uint32_t pages = (uint32_t)((size + PUNCH_PAGE - 1) / PUNCH_PAGE);
+        uint32_t run = 0, first = 0;
+        for (uint32_t k = 0; k < PUNCH_PAGES && run < pages; k++) {
+            if (gPunchUsed[k]) run = 0;
+            else if (run++ == 0) first = k;
+        }
+        int slot = -1;
+        for (int i = 0; i < PUNCH_COPIES && slot < 0; i++)
+            if (!gPunchCopy[i].pages) slot = i;
+        if (run >= pages && slot >= 0) {
+            uint32_t made = 0;
+            while (made < pages && punch_map_new(first + made)) gPunchUsed[first + made] = 1, made++;
+            if (made == pages) {
+                gPunchCopy[slot].first = first, gPunchCopy[slot].pages = pages, gPunchCopy[slot].size = (uint32_t)size;
+                gPunchCopy[slot].position = position;
+                gPunchCopies++;
+                out = (void*)(gPunchBase + (uintptr_t)first * PUNCH_PAGE);
+            } else {
+                punch_free_pages(first, made);
+                gPunchFails++;
+            }
+        }
+    }
+    punch_unlock();
+    return out;
+}
+static int punch_free(void* m) {
+    if (gPunchState <= 0) return 0;
+    punch_lock();
+    const int i = punch_copy_of((uintptr_t)m);
+    if (i >= 0) {
+        punch_free_pages(gPunchCopy[i].first, gPunchCopy[i].pages);
+        gPunchCopy[i].pages = 0;
+        gPunchCopies--;
+    }
+    punch_unlock();
+    return i >= 0;
+}
+/* The bytes the copy holds (pages given back not counted). */
+static int64_t punch_size(const void* m) {
+    if (gPunchState <= 0) return -1;
+    const int i = punch_copy_of((uintptr_t)m);
+    if (i < 0) return -1;
+    uint32_t holes = 0;
+    for (uint32_t k = gPunchCopy[i].first; k < gPunchCopy[i].first + gPunchCopy[i].pages; k++) holes += gPunchHole[k];
+    return (int64_t)(gPunchCopy[i].pages - holes) * PUNCH_PAGE;
+}
+/* Gives back the pages wholly inside [p, p + n) of a punched copy. */
+static void punch_range(const void* p, uint32_t n) {
+    if (gPunchState <= 0 || !n) return;
+    const uintptr_t a = (uintptr_t)p, e = a + n;
+    if (a < gPunchBase || e > gPunchBase + (uintptr_t)PUNCH_PAGES * PUNCH_PAGE) return;
+    punch_lock();
+    const int i = punch_copy_of(a);
+    if (i >= 0) {
+        const uintptr_t first = (a - gPunchBase + PUNCH_PAGE - 1) / PUNCH_PAGE, end = (e - gPunchBase) / PUNCH_PAGE;
+        for (uintptr_t k = first; k < end && k < gPunchCopy[i].first + gPunchCopy[i].pages; k++) {
+            if (gPunchHole[k]) continue;
+            punch_unmap_page((uint32_t)k);
+            if (gPunchFillerOk != 0) {
+                if (!gPunchFiller && sysMMapperAllocateMemory(PUNCH_PAGE, SYS_MEMORY_PAGE_SIZE_64K, &gPunchFiller) != 0) gPunchFiller = 0, gPunchFillerOk = 0;
+                if (gPunchFiller) {
+                    const s32 r = sysMMapperMapMemory((sys_mem_addr_t)(gPunchBase + k * PUNCH_PAGE), gPunchFiller, SYS_MEMORY_PROT_READ_WRITE);
+                    if (gPunchFillerOk < 0) host_logf("[punch] the filler page mapped twice: %d", (int)r);
+                    if (r == 0) gPunchMem[k] = gPunchFiller, gPunchFillerOk = 1;
+                    else if (gPunchFillerOk < 0) gPunchFillerOk = 0;
+                }
+            }
+            gPunchHole[k] = 1, gPunchHoles++;
+            gPrivateLive -= PUNCH_PAGE;
+        }
+        if (gPunchHoles > gPunchHolesPeak) gPunchHolesPeak = gPunchHoles;
+    }
+    punch_unlock();
+}
+#endif
+/* Pages of [p, p + n) that were given back are mapped again and read again from the store. */
+void smg_bytes_present(const void* p, uint32_t n) {
+#if defined(__PPU__)
+    if (gPunchState <= 0 || !n) return;
+    const uintptr_t a = (uintptr_t)p, e = a + n;
+    if (e <= gPunchBase || a >= gPunchBase + (uintptr_t)PUNCH_PAGES * PUNCH_PAGE) return;
+    punch_lock();
+    const int i = punch_copy_of(a);
+    if (i >= 0) {
+        const uintptr_t first = (a - gPunchBase) / PUNCH_PAGE, end = (e - gPunchBase + PUNCH_PAGE - 1) / PUNCH_PAGE;
+        for (uintptr_t k = first; k < end && k < gPunchCopy[i].first + gPunchCopy[i].pages; k++) {
+            if (!gPunchHole[k]) continue;
+            punch_unmap_page((uint32_t)k);
+            if (!punch_map_new((uint32_t)k)) { gPunchFails++; continue; } /* nothing mapped: a read faults (logged on the way) */
+            const uint64_t at = (uint64_t)(k - gPunchCopy[i].first) * PUNCH_PAGE;
+            const uint64_t want = at + PUNCH_PAGE <= gPunchCopy[i].size ? PUNCH_PAGE : gPunchCopy[i].size - at;
+            store_read_at(gPunchCopy[i].position + at, (void*)(gPunchBase + k * PUNCH_PAGE), (size_t)want);
+            gPunchHole[k] = 0, gPunchHoles--, gPunchRestored++;
+            gPrivateLive += PUNCH_PAGE;
+        }
+    }
+    punch_unlock();
+#else
+    (void)p, (void)n;
+#endif
+}
+/* Whether p lies in a punched copy (ModelData::load hands such a model's textures over at once; opt texpunch 2: not). */
+int smg_punch_owns(const void* p) {
+#if defined(__PPU__)
+    return gTexPunch == 1 && gPunchState > 0 && (uintptr_t)p >= gPunchBase && (uintptr_t)p < gPunchBase + (uintptr_t)PUNCH_PAGES * PUNCH_PAGE;
+#else
+    (void)p;
+    return 0;
+#endif
+}
+/* After the renderer took a texture: its pixels' pages go (opt texpunch). */
+static void punch_texture(const NebulaTextureImage* i) {
+#if defined(__PPU__)
+    if (gPunchState <= 0 || !i || i->format != NEBULA_TEXTURE_IMAGE || i->size <= NEBULA_TEXTURE_HEADER) return;
+    const NebulaTexture* rec = nebula_texture_record(i->bytes);
+    if (!rec || rec->layout == NEBULA_TEXTURE_L8) return;
+    punch_range((const uint8_t*)i->bytes + NEBULA_TEXTURE_HEADER, i->size - NEBULA_TEXTURE_HEADER);
+#else
+    (void)i;
+#endif
+}
+void punch_report(char* out, unsigned size) {
+#if defined(__PPU__)
+    snprintf(out, size, "punched copies %u, %u KB given back (most %u KB), %u pages back again, %u refused, filler %d", gPunchCopies,
+             gPunchHoles * 64u, gPunchHolesPeak * 64u, gPunchRestored, gPunchFails, gPunchFillerOk);
+#else
+    if (size) out[0] = 0;
+#endif
+}
 static void private_free(void* m) {
     if (!m) return;
+    if (zone_free(m)) return;
+#if defined(__PPU__)
+    if (punch_free(m)) return;
+#endif
     const int i = private_slot(m);
 #if defined(__PPU__)
     if (i >= 0) {
@@ -864,12 +1377,27 @@ static void* svc_asset_map_private(void* user, int32_t file) {
     SVC_AT("asset_map_private", 1);
     (void)user;
     if (file < 0 || (uint32_t)file >= gCount) return NULL;
+    if (room_file(file) >= 0 || room_folder(file)) {
+        NebulaAssetEntry e;
+        entry_out(file, &e);
+        void* m = private_alloc(e.length);
+        if (m && room_read(file, 0, e.length, m) != (int64_t)e.length) { private_free(m); m = NULL; }
+        if (m) gPrivateLive += (int64_t)private_size(m);
+        if (room_folder(file)) host_logf("[room] %s served with the room's tables (%u bytes)", ROOM_FOLDER, e.length);
+        return m;
+    }
     const StoreNode* n = &gNodes[file];
-    void* m = private_alloc(n->size);
+    void* m = NULL;
+#if defined(__PPU__)
+    if (gTexPunch && n->parent < gCount && !strcmp(gNames + gNodes[n->parent].name, "ObjectData")) m = punch_alloc(n->size, n->position);
+#endif
+    if (!m) m = private_alloc(n->size);
+    const uint64_t t0 = ledger_now();
     if (m && n->size && !store_read_at(n->position, m, (size_t)n->size)) {
         private_free(m);
         return NULL;
     }
+    slow_read_note(file, n->size, t0, "map");
     if (m) gPrivateLive += (int64_t)private_size(m);
     if (n->size >= (1u << 20)) host_logf("private copy of %s: %llu KB (private copies %lld KB)", gNames + n->name, (unsigned long long)(n->size >> 10), (long long)(gPrivateLive >> 10));
     return m;
@@ -917,6 +1445,58 @@ static void svc_heap_free(void* user, void* data) {
     free(data);
 }
 
+/* The renderer's big passing blocks (texture records, decoded levels, upload copies; 256 KB and more) on pages of their
+   own, given back to the system when freed. From the heap they left it holding 13 MB more than it used (lab209: 61.7 MB
+   from the system, 48.4 in use) when the part-3 replay ran out of memory entering Freezeflame (2026-12-29): the heap
+   never returns what it took. 1 MB pages from 768 KB, else 64 KB ones (the arenas take 1 MB pages); the heap when the
+   system has none. opt bigheap 1: the heap, as before. smg_big_free takes the heap's blocks too. */
+int gBigHeap;
+#define BIG_SLOTS 1024
+static struct { uintptr_t addr; uint32_t size; } gBig[BIG_SLOTS];
+static uint32_t gBigLive, gBigPeak, gBigFallbacks; /* KB */
+void* smg_big_alloc(size_t size) {
+#if defined(__PPU__)
+    if (size >= (256u << 10) && !gBigHeap) {
+        const int big = size >= (768u << 10);
+        const size_t unit = big ? (1u << 20) : (64u << 10), bytes = (size + unit - 1) & ~(unit - 1);
+        for (int i = 0; i < BIG_SLOTS; i++)
+            if (!gBig[i].addr) {
+                sys_mem_addr_t a = 0;
+                if (sysMemoryAllocate(bytes, big ? SYS_MEMORY_PAGE_SIZE_1M : SYS_MEMORY_PAGE_SIZE_64K, &a) != 0 || !a) { gBigFallbacks++; break; }
+                gBig[i].addr = (uintptr_t)a, gBig[i].size = (uint32_t)bytes;
+                gBigLive += (uint32_t)(bytes >> 10);
+                if (gBigLive > gBigPeak) gBigPeak = gBigLive;
+                return (void*)(uintptr_t)a;
+            }
+    }
+#endif
+    return memalign(128, size ? size : 1);
+}
+void smg_big_free(void* p) {
+    if (!p) return;
+#if defined(__PPU__)
+    if (!((uintptr_t)p & 0xFFFFu))
+        for (int i = 0; i < BIG_SLOTS; i++)
+            if (gBig[i].addr == (uintptr_t)p) {
+                sysMemoryFree((sys_mem_addr_t)gBig[i].addr);
+                gBigLive -= gBig[i].size >> 10;
+                gBig[i].addr = 0, gBig[i].size = 0;
+                return;
+            }
+#endif
+    free(p);
+}
+void smg_big_report(char* out, size_t size) {
+    void punch_report(char* out, unsigned size);
+    char p[128];
+    punch_report(p, sizeof(p));
+    snprintf(out, size, "big blocks %u KB (most %u KB), %u from the heap; small copies %u KB in %u pages (most %u), %u to the heap; %s", gBigLive, gBigPeak,
+             gBigFallbacks, gZoneBytes >> 10, gZonePages, gZonePagesPeak, gZoneFallbacks, p);
+}
+
+/* render_core.c's reserved space (its texture records). */
+void* smg_mem_reserve(uint64_t size) { return plat_reserve(size); }
+int smg_mem_commit(void* start, uint64_t size) { return plat_commit(start, size); }
 static void* svc_memory_reserve(void* user, uint64_t size) {
     SVC_AT("memory_reserve", 1);
     (void)user;
@@ -947,7 +1527,37 @@ static uint32_t gPhaseCount[GAME_PHASES];
 #if defined(SMG_PROFILE)
 #define PROF_SLOTS 8192u
 typedef struct ProfSlot { void* fn; uint32_t excl, incl; } ProfSlot;
-static ProfSlot gProf[PROF_SLOTS];
+static ProfSlot gProf[PROF_SLOTS], gProfR[PROF_SLOTS];
+int gProfPhaseOnly = -1; /* lab command profphase <0-5>: only that phase's samples go into the game thread's table */
+static uint32_t gProfSamplesR, gProfIdleR;
+static ProfSlot* prof_slot_in(ProfSlot* table, void* fn) {
+    uint32_t h = (uint32_t)(((uintptr_t)fn >> 2) * 2654435761u) & (PROF_SLOTS - 1);
+    for (uint32_t k = 0; k < 64; k++, h = (h + 1) & (PROF_SLOTS - 1)) {
+        if (table[h].fn == fn) return &table[h];
+        if (!table[h].fn) { table[h].fn = fn; return &table[h]; }
+    }
+    return NULL;
+}
+static void prof_sample_render(void) {
+    static void* seen[64];
+    if (!gProfTlsR) return;
+    gProfSamplesR++;
+    uint32_t d = gProfDepthR;
+    if (d == 0) { gProfIdleR++; return; }
+    if (d > PROF_DEPTH) d = PROF_DEPTH;
+    ProfSlot* top = prof_slot_in(gProfR, gProfStackR[d - 1]);
+    if (top) top->excl++;
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < d; k++) {
+        void* fn = gProfStackR[k];
+        uint32_t j = 0;
+        while (j < n && seen[j] != fn) j++;
+        if (j < n) continue;
+        if (n < 64) seen[n++] = fn;
+        ProfSlot* sl = prof_slot_in(gProfR, fn);
+        if (sl) sl->incl++;
+    }
+}
 static uint32_t gProfSamples, gProfPhaseSamples[GAME_PHASES + 1], gProfDropped;
 static ProfSlot* prof_slot(void* fn) {
     uint32_t h = (uint32_t)(((uintptr_t)fn >> 2) * 2654435761u) & (PROF_SLOTS - 1);
@@ -957,16 +1567,64 @@ static ProfSlot* prof_slot(void* fn) {
     }
     return NULL;
 }
+/* The samples of the current game phase alone (its own small table, emptied when a phase begins): a phase over 25 ms
+   logs its hottest functions after its [spike] line ([sprof], the same form as [prof]: tools/prof.py names them). */
+#define SPROF_SLOTS 1024u
+static ProfSlot gSprof[SPROF_SLOTS];
+static volatile uint32_t gSprofGen, gSprofSamples;
+static void sprof_add(void* fn, int top) {
+    uint32_t h = (uint32_t)(((uintptr_t)fn >> 2) * 2654435761u) & (SPROF_SLOTS - 1);
+    for (uint32_t k = 0; k < 32; k++, h = (h + 1) & (SPROF_SLOTS - 1)) {
+        if (gSprof[h].fn == fn || !gSprof[h].fn) {
+            gSprof[h].fn = fn;
+            if (top) gSprof[h].excl++;
+            gSprof[h].incl++;
+            return;
+        }
+    }
+}
+static void sprof_report(void) {
+    smg_log("[host] stage spike-profile\n");
+    smg_log("[sprof] %u samples in the phase\n", gSprofSamples);
+    for (int pass = 0; pass < 2; pass++) {
+        static uint8_t taken[SPROF_SLOTS];
+        memset(taken, 0, sizeof(taken));
+        for (int rank = 0; rank < (pass ? 24 : 12); rank++) {
+            int best = -1;
+            for (uint32_t k = 0; k < SPROF_SLOTS; k++) {
+                const uint32_t v = pass ? gSprof[k].incl : gSprof[k].excl;
+                if (gSprof[k].fn && !taken[k] && v && (best < 0 || v > (pass ? gSprof[best].incl : gSprof[best].excl))) best = (int)k;
+            }
+            if (best < 0) break;
+            taken[best] = 1;
+            smg_log("[sprof] %s %2d %p %u excl %u incl\n", pass ? "incl" : "excl", rank, gSprof[best].fn, gSprof[best].excl, gSprof[best].incl);
+        }
+    }
+}
 static void prof_main(void* arg) {
     (void)arg;
     static void* seen[64];
+    static uint32_t sprofGen;
     for (;;) {
         sysUsleep(1000);
+        prof_sample_render();
         if (!gProfTls) continue;
         const int phase = gProfPhase;
         gProfSamples++;
         gProfPhaseSamples[phase >= 0 && phase < GAME_PHASES ? phase : GAME_PHASES]++;
         if (phase < 0) continue; /* between phases: waiting on the frame, not the game's work */
+        if (sprofGen != gSprofGen) { memset(gSprof, 0, sizeof(gSprof)); gSprofSamples = 0; sprofGen = gSprofGen; }
+        {
+            uint32_t sd = gProfDepth;
+            if (sd > PROF_DEPTH) sd = PROF_DEPTH;
+            gSprofSamples++;
+            for (uint32_t k = 0; k < sd; k++) {
+                uint32_t j = 0;
+                while (j < k && gProfStack[j] != gProfStack[k]) j++;
+                if (j == k) sprof_add(gProfStack[k], k + 1 == sd);
+            }
+        }
+        if (gProfPhaseOnly >= 0 && phase != gProfPhaseOnly) continue; /* lab: profphase <n> */
         uint32_t d = gProfDepth;
         if (d == 0) continue;
         if (d > PROF_DEPTH) d = PROF_DEPTH;
@@ -994,7 +1652,7 @@ static void prof_report(void) {
     for (int pass = 0; pass < 2; pass++) {
         static uint8_t taken[PROF_SLOTS];
         memset(taken, 0, sizeof(taken));
-        for (int rank = 0; rank < 40; rank++) {
+        for (int rank = 0; rank < 90; rank++) {
             int best = -1;
             for (uint32_t k = 0; k < PROF_SLOTS; k++) {
                 const uint32_t v = pass ? gProf[k].incl : gProf[k].excl;
@@ -1008,10 +1666,38 @@ static void prof_report(void) {
     memset(gProf, 0, sizeof(gProf));
     gProfSamples = gProfDropped = 0;
     memset(gProfPhaseSamples, 0, sizeof(gProfPhaseSamples));
+    if (gProfSamplesR) {
+        smg_log("[rprof] %u samples: %u outside the renderer's functions (waiting)\n", gProfSamplesR, gProfIdleR);
+        for (int pass = 0; pass < 2; pass++) {
+            static uint8_t taken[PROF_SLOTS];
+            memset(taken, 0, sizeof(taken));
+            for (int rank = 0; rank < 40; rank++) {
+                int best = -1;
+                for (uint32_t k = 0; k < PROF_SLOTS; k++) {
+                    const uint32_t v = pass ? gProfR[k].incl : gProfR[k].excl;
+                    if (gProfR[k].fn && !taken[k] && v && (best < 0 || v > (pass ? gProfR[best].incl : gProfR[best].excl))) best = (int)k;
+                }
+                if (best < 0) break;
+                taken[best] = 1;
+                smg_log("[rprof] %s %2d %p %u excl %u incl\n", pass ? "incl" : "excl", rank, gProfR[best].fn, gProfR[best].excl, gProfR[best].incl);
+            }
+        }
+        memset(gProfR, 0, sizeof(gProfR));
+        gProfSamplesR = gProfIdleR = 0;
+    }
 }
 #endif
+static uint64_t gLabPhaseNs[GAME_PHASES], gLabPhaseMax[GAME_PHASES]; /* the lab's 2 s windows (lab_tick) */
 void nebula_ps3_game_phase(unsigned int phase, unsigned int begin) {
     if (phase >= GAME_PHASES) return;
+    if (phase == 0 && begin) { extern void smg_animation_frame_begin(void); smg_animation_frame_begin(); }
+    {
+        /* An experiment (opt smtprio): the PPU's two hardware threads share one core; "or 1,1,1" asks the core to give the
+           thread that runs it fewer dispatch slots than the other ("or 2,2,2": the usual share). 1: the render thread
+           low while it draws (render_core.c); 2: the game thread low. */
+        extern int gSmtPrio;
+        if (gSmtPrio == 2) __asm__ volatile("or 1,1,1"); else __asm__ volatile("or 2,2,2");
+    }
 #if defined(SMG_PROFILE)
     if (!gProfTls) {
         uint64_t tls;
@@ -1022,6 +1708,7 @@ void nebula_ps3_game_phase(unsigned int phase, unsigned int begin) {
         sysThreadCreate(&t, prof_main, NULL, 200, 64 * 1024, 0, (char*)"smg-prof");
     }
     gProfPhase = begin ? (int)phase : -1;
+    if (begin) gSprofGen++;
 #endif
     const uint64_t now = plat_now_ns();
     static uint64_t ledgerAt[LEDGER_COUNT], ledgerBytesAt;
@@ -1044,7 +1731,12 @@ void nebula_ps3_game_phase(unsigned int phase, unsigned int begin) {
                       (gLedgerNs[1] - ledgerAt[1]) / 1e6, gLedgerCalls[1] - ledgerCallsAt[1], (gLedgerNs[2] - ledgerAt[2]) / 1e6,
                       gLedgerCalls[2] - ledgerCallsAt[2], (gLedgerNs[3] - ledgerAt[3]) / 1e6, gLedgerCalls[3] - ledgerCallsAt[3],
                       (gLedgerNs[4] - ledgerAt[4]) / 1e6, other / 1e6);
+#if defined(SMG_PROFILE)
+            sprof_report();
+#endif
         }
+        gLabPhaseNs[phase] += dt;
+        if (dt > gLabPhaseMax[phase]) gLabPhaseMax[phase] = dt;
         gPhaseNs[phase] += dt;
         if (dt > gPhaseMax[phase]) gPhaseMax[phase] = dt;
         gPhaseCount[phase]++;
@@ -1100,6 +1792,7 @@ static void leave_cleanly(void) {
     /* exit() invokes unrelated game/runtime destructors while worker threads
        exist. Saves and diagnostic log writes are already flushed synchronously. */
     log_flush_now();
+    lab_done(0);
     sysProcessExit(0);
 }
 #endif
@@ -1116,10 +1809,14 @@ static int gSwitch[5]; /* USRDIR switches: no_render_thread, no_audio, no_spu, r
    registrations (textures, models, materials...) also take: the renderer's state changes only between frames. */
 #include <sys/cond.h>
 #include <sys/mutex.h>
+static void tex_updates_apply(void);
 static sys_mutex_t gRenderLock, gMailLock;
 static sys_cond_t gMailCond;
 static NebulaFrameList* volatile gMail;
 static int gRenderThreaded;
+#if defined(__PPU__)
+static sys_ppu_thread_t* gRenderThreadId; /* render_priority_step */
+#endif
 static uint32_t gRenderStop, gRenderStopped;
 
 /* What each thread is doing, and since when (the watchdog's report on a console that stalls). */
@@ -1154,6 +1851,9 @@ static void render_unlock(void) {
 
 static void render_thread_main(void* arg) {
     (void)arg;
+#if defined(SMG_PROFILE)
+    { uint64_t tls; __asm__ volatile("mr %0, 13" : "=r"(tls)); gProfDepthR = 0; gProfTlsR = tls; }
+#endif
     for (;;) {
         if (__atomic_load_n(&gRenderStop, __ATOMIC_ACQUIRE)) break;
         RSTATE("waiting for a frame");
@@ -1178,7 +1878,9 @@ static void render_thread_main(void* arg) {
         sysMutexLock(gRenderLock, 0);
         gLockHolder = 2;
         RSTATE("drawing");
+        tex_updates_apply();
         render_submit(NULL, l); /* releases the list */
+        __asm__ volatile("or 2,2,2"); /* medium again (an experiment: gSmtPrio, render_core.c draw_item) */
         gLockHolder = 0;
         sysMutexUnlock(gRenderLock);
     }
@@ -1209,7 +1911,7 @@ static int render_thread_stop(void) {
    A list drawing into a texture target its predecessor did not (a one-off picture) is never dropped: it waits, as
    every list did with PACING_LOCKED (one frame ahead at most, the game waiting for the renderer to take each). */
 static int gMailSkippable, gNextSkippable;
-static uint32_t gFramesDropped, gFramesSkipped, gSkipRun;
+static uint32_t gFramesDropped, gFramesSkipped, gSkipRun, gLabUnbuilt, gLabDropped;
 /* After a camera cut (a scene's start, a cutscene's first shot) every frame is built and drawn for a while: skipping
    or dropping then left the screen on the last frame drawn before the cut (the Floating Fortress intro showed another
    place for its first frames). */
@@ -1228,7 +1930,7 @@ int nebula_ps3_frame_skip(void) {
         return 0;
     }
     gSkipRun++;
-    gFramesSkipped++;
+    gFramesSkipped++, gLabUnbuilt++;
     return 1;
 }
 static void threaded_submit(void* user, NebulaFrameList* l) {
@@ -1240,7 +1942,7 @@ static void threaded_submit(void* user, NebulaFrameList* l) {
         l->flags |= gMail->flags & NEBULA_FRAME_CAMERA_CUT;
         __atomic_store_n(&gMail->released, 1u, __ATOMIC_RELEASE);
         gMail = NULL;
-        gFramesDropped++;
+        gFramesDropped++, gLabDropped++;
     }
     if (gMail) gGameWait = "the renderer to take a frame", gGameWaitSince = sysGetSystemTime();
     while (gMail) sysCondWait(gMailCond, 0);
@@ -1263,7 +1965,10 @@ static int render_thread_start(void) {
     if (sysCondCreate(&gMailCond, gMailLock, &ca) != 0) return 0;
     gRenderThreaded = 1;
     static sys_ppu_thread_t thread;
-    if (sysThreadCreate(&thread, render_thread_main, NULL, 1000, 256 * 1024, 0, (char*)"smg-render") != 0) {
+    gRenderThreadId = &thread;
+    /* The render thread's priority follows which of the two threads the frame waits for (render_priority_step). */
+    const int renderPriority = 1002;
+    if (sysThreadCreate(&thread, render_thread_main, NULL, renderPriority, 256 * 1024, 0, (char*)"smg-render") != 0) {
         gRenderThreaded = 0;
         return 0;
     }
@@ -1350,13 +2055,90 @@ static void locked_model_free(void* u, uint32_t m) { drop_mail(); render_lock();
    could wait out a whole render for the lock. Take the lock and drop_mail again once they hold renderer state. */
 static uint32_t locked_mesh_register(void* u, const NebulaFrameMesh* m) { return render_mesh_register(u, m); }
 static void locked_mesh_free(void* u, uint32_t m) { render_mesh_free(u, m); }
+int gTexRegLock; /* opt texreglock 1: registration takes the render lock, as before */
+/* Who makes a big texture while running (2026-12-29: Honeyhive's four 128x2048 LA8 records made in play): the callers'
+   addresses, for addr2line on smg_nebula.elf. */
+static void big_made_note(const NebulaTextureImage* i, const char* what) {
+    const NebulaTexture* rec = i->format == NEBULA_TEXTURE_IMAGE ? nebula_texture_record(i->bytes) : NULL;
+    const int made = rec ? rec->source_format == NEBULA_TEXTURE_MADE : (i->format >= NEBULA_TEXTURE_LINEAR_L8 && i->format <= NEBULA_TEXTURE_LINEAR_RGBA8);
+    const uint32_t w = rec ? rec->width : i->width, h = rec ? rec->height : i->height;
+    if (!made || (uint64_t)w * h < 128u * 1024u) return;
+    host_logf("[made-texture] %s %ux%u format %u layout %d, frame %u, from %p %p %p %p", what, w, h, i->format, rec ? (int)rec->layout : -1,
+              gFrames, __builtin_return_address(1), __builtin_return_address(2), __builtin_return_address(3), __builtin_return_address(4));
+}
+static uint32_t locked_texture_register_core(void* u, const NebulaTextureImage* i);
 static uint32_t locked_texture_register(void* u, const NebulaTextureImage* i) {
+    big_made_note(i, "register");
     uint32_t r_;
-    LEDGER(LEDGER_TEXTURE, render_lock(); r_ = render_texture_register(u, i); render_unlock());
+    if (i && i->size) smg_bytes_present(i->bytes, i->size);
+    if (gTexPunch) {
+        r_ = locked_texture_register_core(u, i);
+        punch_texture(i);
+        return r_;
+    }
+    return locked_texture_register_core(u, i);
+}
+static uint32_t locked_texture_register_core(void* u, const NebulaTextureImage* i) {
+    uint32_t r_;
+    extern int render_textures_stable(void);
+    /* The records never move (render_core.c gTextures_add): no lock, the render thread draws on. The first registration
+       (it makes the reservation) and a renderer without it take the lock. */
+    if (!gTexRegLock && render_textures_stable()) {
+        LEDGER(LEDGER_TEXTURE, r_ = render_texture_register(u, i));
+        return r_;
+    }
+    LEDGER(LEDGER_TEXTURE, render_lock(); tex_updates_apply(); r_ = render_texture_register(u, i); render_unlock());
     return r_;
 }
-LOCKED_VOID(texture_update, (void* u, uint32_t t, const void* b, uint32_t n), (u, t, b, n))
-static void locked_texture_free(void* u, uint32_t t) { drop_mail(); render_lock(); render_texture_free(u, t); render_unlock(); }
+/* A texture's new bytes (the snow floors' depth maps, fur, Mario's eyes: every frame). The renderer's lock is held by the
+   render thread for the whole frame it draws, so the game waited for it at each update: 3-5 ms a frame in Snow Cap
+   (2026-12-19). Now the bytes are copied and queued; whoever next holds the render lock takes them in, the render
+   thread before the frame it draws (so the list sent after an update is drawn with it). Switch: opt texupdlock 1. */
+int gTexUpdLock;
+static struct { uint32_t id, size; void* bytes; } gTexUpd[48];
+static uint32_t gTexUpdCount, gTexUpdSpin, gTexUpdQueued, gTexUpdMerged;
+static void tex_upd_lock(void) { while (__sync_lock_test_and_set(&gTexUpdSpin, 1)) {} }
+static void tex_upd_unlock(void) { __sync_lock_release(&gTexUpdSpin); }
+/* The caller holds the render lock. */
+static void tex_updates_apply(void) {
+    if (!gTexUpdCount) return;
+    static struct { uint32_t id, size; void* bytes; } take[48];
+    tex_upd_lock();
+    const uint32_t n = gTexUpdCount;
+    memcpy(take, gTexUpd, n * sizeof(take[0]));
+    gTexUpdCount = 0;
+    tex_upd_unlock();
+    for (uint32_t k = 0; k < n; k++) {
+        render_texture_update(NULL, take[k].id, take[k].bytes, take[k].size);
+        free(take[k].bytes);
+    }
+}
+static void locked_texture_update(void* u, uint32_t t, const void* b, uint32_t n) {
+    if (b && n) smg_bytes_present(b, n);
+#if defined(__PPU__)
+    if (gRenderThreaded && !gTexUpdLock && n && n <= (1u << 20)) {
+        void* copy = malloc(n);
+        if (copy) {
+            memcpy(copy, b, n);
+            void* old = NULL;
+            int placed = 0;
+            tex_upd_lock();
+            for (uint32_t k = 0; k < gTexUpdCount && !placed; k++)
+                if (gTexUpd[k].id == t) old = gTexUpd[k].bytes, gTexUpd[k].bytes = copy, gTexUpd[k].size = n, placed = 1, gTexUpdMerged++;
+            if (!placed && gTexUpdCount < 48) gTexUpd[gTexUpdCount].id = t, gTexUpd[gTexUpdCount].size = n, gTexUpd[gTexUpdCount].bytes = copy, gTexUpdCount++, placed = 1;
+            tex_upd_unlock();
+            free(old);
+            if (placed) { gTexUpdQueued++; return; }
+            free(copy); /* the queue is full: as before, in order */
+        }
+    }
+#endif
+    render_lock();
+    tex_updates_apply();
+    render_texture_update(u, t, b, n);
+    render_unlock();
+}
+static void locked_texture_free(void* u, uint32_t t) { drop_mail(); render_lock(); tex_updates_apply(); render_texture_free(u, t); render_unlock(); }
 LOCKED_U32(texture_target, (void* u), (u))
 /* Tables, materials and pipelines come again and again with the same content: those are found without the render lock
    (render_core's index is the game thread's), so the game does not wait for the frame being drawn. */
@@ -1372,14 +2154,59 @@ FOUND_OR_LOCKED(pipeline_register, render_pipeline_find, (void* u, const NebulaP
 /* Frame timing for the debug overlay: busy from one frame_wait's return to the next one's call; render_submit's share. */
 static uint64_t gBusyFrom, gLastWaitDone, gBusyNs;
 uint64_t gRenderNs; /* render.c adds render_submit's time */
+#if defined(__PPU__)
+/* Which thread has the processor's favour. The game thread (the main thread) runs at priority 1001; the render thread
+   was made at 1000, above it. The sound output thread (900) wakes 400 times a second and works 86 ms of every second
+   ([audio-ppu]): the system takes the processor for it from the lower of the two, and the two hardware threads do not
+   share the core evenly either. Measured 2026-12-19 with the render thread at 1002 instead: Honeyhive's game step
+   19.8 -> 18.6 ms and its render 14.5 -> 17.8 (49.8 -> 53.3 pictures a second), Bowser 3 51.3 -> 55.1; but Heavenly
+   Beach, where the render thread is the slow one, 49.9 -> 45.7. So the priority follows the slower thread: three states
+   (render below, level with, above the game thread), moved one at a time when the two threads' times, averaged, are
+   more than 1.3 ms apart. opt prio 0/1/2 holds a state; -1 (default) follows. */
+int gPrioMode = -1;
+static int gPrioState = 0; /* 0 render below the game thread (1002), 1 level (1001), 2 above (1000) */
+static uint32_t gPrioMoves, gPrioFrames[3];
+static void render_priority_step(float game_ms, float render_ms) {
+    static float sGame, sRender;
+    static uint32_t sSince;
+    if (!gRenderThreadId) return;
+    sGame += (game_ms - sGame) * 0.125f, sRender += (render_ms - sRender) * 0.125f;
+    gPrioFrames[gPrioState]++;
+    int want = gPrioState;
+    if (gPrioMode >= 0 && gPrioMode <= 2) want = gPrioMode;
+    else if (++sSince >= 24) {
+        const float apart = sRender - sGame;
+        /* Both in time: only the RSX can be late then, and it is fed by the render thread, so that one goes first again
+           (the Dark Room, whose RSX needs 16.3 ms of the 16.7: 57.1 -> 53.4 pictures a second with the render thread
+           left below, 2026-12-19). */
+        if (sGame < 15.0f && sRender < 15.0f) want = gPrioState < 2 ? gPrioState + 1 : 2;
+        else if (apart > 1.3f && gPrioState < 2) want = gPrioState + 1;
+        else if (apart < -1.3f && gPrioState > 0) want = gPrioState - 1;
+    }
+    if (want != gPrioState) {
+        static const int kPriority[3] = {1002, 1001, 1000};
+        if (sysThreadSetPriority(*gRenderThreadId, kPriority[want]) == 0) gPrioState = want, gPrioMoves++;
+        sSince = 0;
+    }
+}
+void render_priority_stats(void) {
+    host_logf("[prio] render thread %s the game thread now; since report %u frames below, %u level, %u above, %u moves",
+              gPrioState == 0 ? "below" : gPrioState == 1 ? "level with" : "above", gPrioFrames[0], gPrioFrames[1], gPrioFrames[2], gPrioMoves);
+    gPrioFrames[0] = gPrioFrames[1] = gPrioFrames[2] = 0, gPrioMoves = 0;
+}
+#endif
 void debug_memory_report(void) {
 #if defined(__PPU__)
-    char mem[768];
+    char mem[1024];
     mem_report(mem, sizeof(mem));
     host_logf("%s", mem);
 #endif
 }
 
+#if defined(__PPU__)
+static void lab_tick(void);
+static void lab_step(float frame_ms, float game_ms, float render_ms, float submit_ms);
+#endif
 static void svc_frame_wait(void* user) {
     SVC_AT("frame_wait", 1);
     (void)user;
@@ -1413,6 +2240,8 @@ static void svc_frame_wait(void* user) {
 #if defined(__PPU__)
     ps3_pad_refresh();
     /* SELECT is the HOME button now (svc_input_read); the HOME Menu's Quit leaves. */
+    lab_tick();
+    session_step();
     if (gExitReason) leave_cleanly();
     host_matrix_tick();
     gWatchdogFrames++;
@@ -1424,26 +2253,33 @@ static void svc_frame_wait(void* user) {
         if (gLastWaitDone) {
             const float busy = (float)gBusyNs / 1e6f, render = (float)gRenderNs / 1e6f, submit = (float)gSubmitNs / 1e6f;
             debug_frame((float)(t - gLastWaitDone) / 1e6f, busy > submit ? busy - submit : 0.0f, render);
+#if defined(__PPU__)
+            lab_step((float)(t - gLastWaitDone) / 1e6f, busy > submit ? busy - submit : 0.0f, render, submit);
+            render_priority_step(busy > submit ? busy - submit : 0.0f, render);
+#endif
         }
         gRenderNs = 0, gSubmitNs = 0;
         gLastWaitDone = gBusyFrom = t;
     }
 }
 
+static int gLabReport;
 static void svc_frame_begun(void* user, int black, uint32_t frames) {
     SVC_AT("frame_begun", 1);
     (void)user;
     gFrames = frames;
-    if (frames % 600 == 0) {
+    if (frames % 600 == 0 || gLabReport) {
+        gLabReport = 0;
 #if defined(__PPU__)
         char stats[320];
-        char mem[768];
+        char mem[1024];
         render_lock(); /* the renderer's numbers: not while the render thread changes them */
         render_rsx_stats(stats, sizeof(stats));
         mem_report(mem, sizeof(mem));
         render_unlock();
         host_logf("frame %u%s; %s; %s", frames, black ? " (black)" : "", stats, mem);
-        host_logf("game thread: %.1f ms waiting for the render lock in 600 frames", (double)gLockWaitNs / 1e6);
+        host_logf("game thread: %.1f ms waiting for the render lock in 600 frames; %u texture updates queued without it (%u replaced one still waiting)", (double)gLockWaitNs / 1e6, gTexUpdQueued, gTexUpdMerged);
+        gTexUpdQueued = gTexUpdMerged = 0;
         input_report();
 #if defined(__PPU__)
         host_logf("pacing %s: %u frames dropped undrawn, %u left unbuilt, %u dropped for a texture or model freed, in 600 game steps",
@@ -1453,6 +2289,9 @@ static void svc_frame_begun(void* user, int black, uint32_t frames) {
 #endif
         report_game_phases();
         { char au[400]; audio_report(au, sizeof(au)); host_logf("%s", au); }
+#if defined(__PPU__)
+        render_priority_stats();
+#endif
         { char au[400]; audio_debug(au, sizeof(au)); host_logf("%s", au); }
         gLockWaitNs = 0;
         char ar[512];
@@ -1480,11 +2319,29 @@ static void svc_save_request(void* user, const NebulaSaveRequest* r) {
     snprintf(path, sizeof(path), "%s/%s", gSaves, r->name);
     int32_t result = NEBULA_SAVE_FAILED;
     const int whole = !strcmp(r->name, "Nebula.sav"); /* the game's one save: also one PS3 save per file slot */
+#if defined(__PPU__)
+    if (session_mode()) {
+        /* A play session: the recording reads as usual and keeps a copy; a replay reads that copy; neither writes. */
+        if (r->op == NEBULA_SAVE_READ && session_mode() == 2) {
+            uint32_t got = 0;
+            result = session_save_read(r->name, r->buffer, r->size, &got) ? NEBULA_SAVE_DONE : NEBULA_SAVE_NO_FILE;
+            if (r->length) *r->length = got;
+            __atomic_store_n(r->status, result, __ATOMIC_RELEASE);
+            return;
+        }
+        if (r->op != NEBULA_SAVE_READ) {
+            host_logf("[session] save %s: not written (a play session)", r->name);
+            __atomic_store_n(r->status, NEBULA_SAVE_DONE, __ATOMIC_RELEASE);
+            return;
+        }
+    }
+#endif
     if (r->op == NEBULA_SAVE_READ && whole && !gPs3SavesOff) {
         uint32_t got = 0;
         const int sr = savedata_read((uint8_t*)r->buffer, r->size, &got);
         if (sr == 1) {
             if (r->length) *r->length = got;
+            if (session_mode()) session_save_copy(r->name, r->buffer, got);
             __atomic_store_n(r->status, NEBULA_SAVE_DONE, __ATOMIC_RELEASE);
             return;
         }
@@ -1503,6 +2360,9 @@ static void svc_save_request(void* user, const NebulaSaveRequest* r) {
             } else if (fread(r->buffer, 1, (size_t)n, f) == (size_t)n) {
                 if (r->length) *r->length = (uint32_t)n;
                 result = NEBULA_SAVE_DONE;
+#if defined(__PPU__)
+                if (session_mode()) session_save_copy(r->name, r->buffer, (uint32_t)n);
+#endif
             }
             fclose(f);
         }
@@ -1638,7 +2498,14 @@ void settings_pad(uint32_t pressed);
 void settings_tick(void);
 extern int gRumbleOff;
 extern int gStickSens[2]; /* debug.c */
+/* Play sessions (session.c): player 1's sample recorded, or replaced by a recording, after all of the mapping below. */
+static uint32_t svc_input_read_pad(void* user, uint32_t player, NebulaInputDevice* device, NebulaInputSample* sample);
 static uint32_t svc_input_read(void* user, uint32_t player, NebulaInputDevice* device, NebulaInputSample* sample) {
+    const uint32_t r = svc_input_read_pad(user, player, device, sample);
+    if (player == 0 && sample && r) session_input(sample);
+    return r;
+}
+static uint32_t svc_input_read_pad(void* user, uint32_t player, NebulaInputDevice* device, NebulaInputSample* sample) {
     SVC_AT("input_read", 1);
     (void)user;
     if (device) {
@@ -1652,6 +2519,7 @@ static uint32_t svc_input_read(void* user, uint32_t player, NebulaInputDevice* d
     scripted_pad(gFrames, &pad);
 #elif defined(__PPU__)
     ps3_pad_state(&pad);
+    lab_pad(&pad);
 #else
     scripted_pad(gFrames, &pad);
 #endif
@@ -1667,7 +2535,7 @@ static uint32_t svc_input_read(void* user, uint32_t player, NebulaInputDevice* d
     if (b & (PS3_R1 | PS3_L2)) w |= NEBULA_BUTTON_Z;
     if (b & PS3_START) w |= NEBULA_BUTTON_PLUS;
     /* L3 was the Remote's - : it opens the same menu as START (+), so it is no longer mapped (2026-11-28) */
-    if (b & PS3_SELECT) w |= NEBULA_BUTTON_HOME;
+    if ((b & PS3_SELECT) && !session_mode()) w |= NEBULA_BUTTON_HOME; /* a session: no HOME Menu (its reset and leave) */
     if (b & PS3_UP) w |= NEBULA_BUTTON_UP;
     if (b & PS3_DOWN) w |= NEBULA_BUTTON_DOWN;
     if (b & PS3_LEFT) w |= NEBULA_BUTTON_LEFT;
@@ -1698,7 +2566,7 @@ static uint32_t svc_input_read(void* user, uint32_t player, NebulaInputDevice* d
             sSelectSince = 0;
         }
     }
-    if (debug_input(b, b & ~sLast)) {
+    if (!session_mode() && debug_input(b, b & ~sLast)) { /* a session: no debug menu */
         /* The debug menu takes the pad. */
         sample->buttons = 0;
         sample->stick[0] = sample->stick[1] = 0.0f;
@@ -1851,6 +2719,7 @@ static double svc_movie_audio_position(void* user) {
    this from the audio port's blocks instead of the timer. */
 static volatile uint32_t gAudioRate; /* ticks a second; 0 stopped */
 #if defined(__PPU__)
+volatile int gInSoundFrame; /* render_rsx.c's sampler reads it */
 static void audio_clock_main(void* arg) {
     (void)arg;
     uint64_t next = 0, rate = 0;
@@ -1864,7 +2733,13 @@ static void audio_clock_main(void* arg) {
         const uint64_t step = 1000000000ull / r, now = now_ns();
         if (r != rate || next == 0 || now > next + 50 * step) next = now, rate = r; /* started, or a long stall: no burst */
         while (now >= next) {
+            gInSoundFrame = 1;
+            const uint64_t s0 = now_ns();
             nebula_game_sound_frame();
+            const uint64_t sd = now_ns() - s0;
+            gInSoundFrame = 0;
+            static uint32_t sSlow;
+            if (sd > 5000000ull && sSlow < 60) sSlow++, host_logf("[spike] game sound frame %.1f ms (render frame %u)", sd / 1e6, gFrames);
             next += step;
         }
         const uint64_t wait = next + step - now; /* two ticks a wake: lv2's sleeps are coarse */
@@ -1998,7 +2873,19 @@ const char* debug_warp_name(uint32_t i, uint32_t star) {
 void debug_warp_go(uint32_t i, uint32_t star) {
     if (i >= WARP_COUNT) return;
     gWarpIndex = (int)i, gWarpStar = (int)(star ? star : 1), gWarpPending = 1;
+    gRoomPending = 0;
     host_logf("warp to %s, star %d", kWarpStages[i].id, gWarpStar);
+}
+/* The Decomp Room: the garden's star 1 with the room's tables. */
+void debug_room_go(void) {
+    if (!gRoomReady) return;
+    for (uint32_t k = 0; k < WARP_COUNT; k++)
+        if (!strcmp(kWarpStages[k].id, &ROOM_FOLDER[sizeof("/StageData/") - 1])) {
+            debug_warp_go(k, 1);
+            gRoomPending = 1;
+            host_logf("[room] warp to the Decomp Room");
+            return;
+        }
 }
 
 static int svc_galaxy_travel(void* user, char* s, uint32_t cap, int32_t* star) {
@@ -2023,14 +2910,18 @@ static int svc_galaxy_travel(void* user, char* s, uint32_t cap, int32_t* star) {
     }
     if (!gWarpPending || !s || !cap) return NEBULA_GALAXY_TRAVEL_NONE;
     gWarpPending = 0;
+    gRoomActive = gRoomPending && gRoomReady, gRoomEntered = 0, gRoomPending = 0;
     snprintf(s, cap, "%s", kWarpStages[gWarpIndex].id);
     if (star) *star = gWarpStar;
     return NEBULA_GALAXY_TRAVEL_STAGE;
 }
 static uint32_t svc_display_extent(void* user) {
     SVC_AT("display_extent", 1); (void)user; return 0; }
+int render_rsx_bloom_option(void) __attribute__((weak)); /* render_rsx.c: the game's bloom is drawn */
 static uint32_t svc_option(void* user, uint32_t what) {
-    SVC_AT("option", 1); (void)user, (void)what; return 0; }
+    SVC_AT("option", 1); (void)user;
+    if (what == NEBULA_OPTION_BLOOM) return render_rsx_bloom_option ? (uint32_t)render_rsx_bloom_option() : 0u;
+    return 0; }
 /* The test matrix (render_rsx.c): 600 frames into each stage (FileSelect: the title screen), and by L3. */
 void render_rsx_capture_matrix(const char* tag);
 static int gMatrixStage;
@@ -2043,6 +2934,13 @@ void host_matrix_tick(void) {
         render_rsx_capture_matrix(gMatrixStageName);
     }
 }
+#if defined(__PPU__)
+static void lab_stage(const char* name);
+#else
+static void lab_stage(const char* name) { (void)name; }
+static int lab_on(void) { return 0; }
+#endif
+static int gStageNamed; /* a galaxy is loaded (the lab's place command needs Mario) */
 static void svc_game_stage(void* user, const char* name) {
     SVC_AT("game_stage", 1);
     (void)user;
@@ -2051,13 +2949,31 @@ static void svc_game_stage(void* user, const char* name) {
     if (strncmp(last, name, sizeof(last) - 1) != 0) { /* called every frame: log changes only */
         snprintf(last, sizeof(last), "%s", name);
         host_logf("stage %s", name);
+        gStageNamed = strstr(name, "Galaxy") != NULL;
+        if (gRoomActive) {
+            if (!strcmp(name, &ROOM_FOLDER[sizeof("/StageData/") - 1])) {
+                if (!gRoomEntered) {
+                    gRoomEntered = 1;
+                    host_logf("[room] in the Decomp Room. What is where (x, y, z; Mario starts at the lawn's north end looking south):");
+                    for (int k = 0; k < ROOM_LEGEND; k++) host_logf("[room]   %s", kRoomLegend[k]);
+                }
+            } else if (gRoomEntered) {
+                gRoomActive = 0, gRoomEntered = 0;
+                host_logf("[room] left the Decomp Room");
+            }
+        }
         /* no automatic test matrix any more (it rewrote smg_<stage>_*.bmp on every start, 2026-11-28): L3 only */
         render_warm_all(); /* its textures to the RSX before the first frame draws them */
+#if defined(__PPU__)
+        /* The stage's music read ahead while the intro plays (smg_async_read): not when it starts. */
+        if (strstr(name, "Galaxy")) { extern void nebula_prefetch_stage_bgm(void); nebula_prefetch_stage_bgm(); }
+#endif
         /* Five seconds into each stage, one frame's draws go to the log (a stage that draws wrong: what it sent). */
-        if (strcmp(name, "FileSelect") != 0) gStageDumpAt = gFrames + 300;
+        if (strcmp(name, "FileSelect") != 0 && !lab_on()) gStageDumpAt = gFrames + 300;
+        lab_stage(name);
         { void debug_warp_begin(const char*); debug_warp_begin(name); }
 #if defined(__PPU__)
-        char mem[768];
+        char mem[1024];
         mem_report(mem, sizeof(mem));
         host_logf("%s", mem);
         char lazy[1024];
@@ -2207,12 +3123,235 @@ static void on_sysutil(u64 status, u64 param, void* user) {
         smg_log("[xmb] event 0x%04llx at %llu ms\n", (unsigned long long)status, (unsigned long long)(now_ns() / 1000000ull));
 }
 
+/* ---- the lab's side of the host (lab.c holds the link) ------------------------------------------------------------
+   Every 120 game steps (2 s) one "[lab] perf" line: the stage, steps and pictures a second, how long pictures stayed on the
+   screen (in refreshes: the measure of an even 60), the game thread's and the render thread's time a step with the
+   longest, the game's phases, the RSX's own time a frame and the render thread's wait for it. Commands from the route
+   (ps3lab `send`): warp <stage> [star] | room | fps <0-3> | pacing <0-2> | res <output 0-2> <internal 0-5> | opt <name>
+   <value> | opts | shot | mem | report | dump | exit. */
+int debug_opt(const char* name, int value, int set); /* debug.c: a switch by name; -1 unknown */
+void debug_opt_list(char* out, unsigned size);
+void render_rsx_lab_take(uint32_t shown[5], uint32_t rsx[6]);
+void render_rsx_video_set_next(int which, int value);
+int render_rsx_video_now(int which);
+static char gLabStage[48] = "(boot)";
+static struct { uint32_t steps; float frame, frameMax, game, gameMax, render, renderMax, submit, submitMax; uint64_t since; uint32_t over17, over20; } gLabWin;
+static void lab_stage(const char* name) {
+    if (!lab_on()) return;
+    snprintf(gLabStage, sizeof(gLabStage), "%s", name);
+    char m[64];
+    snprintf(m, sizeof(m), "stage:%s", name);
+    lab_mark(m);
+}
+static void lab_step(float frame_ms, float game_ms, float render_ms, float submit_ms) {
+    if (!lab_on()) return;
+    gLabWin.steps++;
+    gLabWin.frame += frame_ms, gLabWin.game += game_ms, gLabWin.render += render_ms, gLabWin.submit += submit_ms;
+    if (frame_ms > gLabWin.frameMax) gLabWin.frameMax = frame_ms;
+    if (game_ms > gLabWin.gameMax) gLabWin.gameMax = game_ms;
+    if (render_ms > gLabWin.renderMax) gLabWin.renderMax = render_ms;
+    if (submit_ms > gLabWin.submitMax) gLabWin.submitMax = submit_ms;
+    gLabWin.over17 += frame_ms > 17.5f, gLabWin.over20 += frame_ms > 20.0f;
+}
+/* programs2.bin (tools/fp_slim.py: the pixel programs with their constants-only math on the PPU) when it is there and
+   USRDIR/no_slim is not; programs.bin otherwise. Older EBOOTs never read programs2.bin. */
+/* vprograms2.bin (the projected texgen's guard without condition codes, tools/hlsl_to_cg_vertex.py branchless_guard)
+   when it is there and USRDIR/no_vp2 is not. */
+/* vprograms3.bin (the same, with the projected texgen scaled by a constant of the draw under opt texgenscale: rc[5].y,
+   tools/hlsl_to_cg_vertex.py texgen_scale; with the switch off the same values as vprograms2) when it is there and
+   USRDIR/no_vp3 is not. */
+/* vprograms4.bin (2026-12-30: the same programs through cgcomp with its swizzle fix: "|R2.z|" was encoded zxxx, so the
+   projected texgen's guard read q itself for y: Good Egg's sea of clouds as noise) when USRDIR/vp4 is there (lab test
+   switch) and the file is. */
+/* Since lab287 (2026-12-31) vprograms4.bin is the default when it is there (the skies: Gusty's cloud sea, Good Egg's,
+   Hurry-Scurry's swirl; 43-galaxy replays on PS3 #1); USRDIR/no_vp4 takes vprograms3.bin as before. */
+/* vprograms5.bin (2026-12-31, tools/hlsl_to_cg_vertex.py VP_WORLD: world space through rc[457..459], eye -> world):
+   the default since lab298 when the file is there (43-galaxy same-build A/B lab293: fps even; the seas of clouds stay
+   in the world instead of following the camera); USRDIR/no_vp5 takes vprograms4.bin as before. */
+static const char* host_vprograms_path(void) {
+    FILE* f = fopen(USRDIR "/no_vp5", "rb");
+    if (f) fclose(f);
+    else {
+        if ((f = fopen(USRDIR "/vprograms5.bin", "rb"))) { extern int gWorldRows; gWorldRows = 1; fclose(f); host_logf("[programs] vprograms5.bin (world rows)"); return USRDIR "/vprograms5.bin"; }
+    }
+    f = fopen(USRDIR "/no_vp4", "rb");
+    if (f) fclose(f);
+    else if ((f = fopen(USRDIR "/vprograms4.bin", "rb"))) { fclose(f); host_logf("[programs] vprograms4.bin (cgcomp swizzle fix)"); return USRDIR "/vprograms4.bin"; }
+    f = fopen(USRDIR "/no_vp3", "rb");
+    if (f) fclose(f);
+    else if ((f = fopen(USRDIR "/vprograms3.bin", "rb"))) { fclose(f); host_logf("[programs] vprograms3.bin (texgen scale)"); return USRDIR "/vprograms3.bin"; }
+    f = fopen(USRDIR "/no_vp2", "rb");
+    if (f) { fclose(f); host_logf("[programs] no_vp2: vprograms.bin"); return USRDIR "/vprograms.bin"; }
+    f = fopen(USRDIR "/vprograms2.bin", "rb");
+    if (f) { fclose(f); host_logf("[programs] vprograms2.bin (branchless guard)"); return USRDIR "/vprograms2.bin"; }
+    return USRDIR "/vprograms.bin";
+}
+
+static const char* host_programs_path(void) {
+    FILE* f = fopen(USRDIR "/no_slim", "rb");
+    if (f) { fclose(f); host_logf("[programs] no_slim: programs.bin"); return USRDIR "/programs.bin"; }
+    f = fopen(USRDIR "/no_fold", "rb");
+    if (!f) {
+        f = fopen(USRDIR "/programs3.bin", "rb");
+        if (f) { fclose(f); host_logf("[programs] programs3.bin (slim, constants folded)"); return USRDIR "/programs3.bin"; }
+    } else fclose(f), host_logf("[programs] no_fold");
+    f = fopen(USRDIR "/programs2.bin", "rb");
+    if (f) { fclose(f); host_logf("[programs] programs2.bin (slim)"); return USRDIR "/programs2.bin"; }
+    return USRDIR "/programs.bin";
+}
+
+static void lab_command(char* line) {
+    char* arg = strchr(line, ' ');
+    if (arg) *arg++ = 0; else arg = line + strlen(line);
+    if (!strcmp(line, "warp")) {
+        char* star = strchr(arg, ' ');
+        if (star) *star++ = 0;
+        for (uint32_t k = 0; k < WARP_COUNT; k++)
+            if (!strcmp(arg, kWarpStages[k].id)) { debug_warp_go(k, star ? (uint32_t)atoi(star) : 1); return; }
+        host_logf("[lab] warp: no stage named %s", arg);
+    } else if (!strcmp(line, "room")) {
+        debug_room_go();
+    } else if (!strcmp(line, "place")) {
+        /* place x y z [fx fz]: Mario put there facing fx/fz (game: PlayerUtil.cpp), camera behind him; only in a stage */
+        extern int nebula_ps3_lab_place(float, float, float, float, float) __attribute__((weak));
+        float p[5] = {0, 0, 0, 0, 0};
+        const int n = sscanf(arg, "%f %f %f %f %f", &p[0], &p[1], &p[2], &p[3], &p[4]);
+        const int ok = n >= 3 && gStageNamed && nebula_ps3_lab_place && nebula_ps3_lab_place(p[0], p[1], p[2], p[3], p[4]);
+        host_logf("[lab] place %.0f %.0f %.0f facing %.2f %.2f: %s", p[0], p[1], p[2], p[3], p[4], ok ? "done" : "refused");
+    } else if (!strcmp(line, "texinfo")) {
+        extern uint64_t gTexInfoPixel; extern int gTexInfoLeft;
+        gTexInfoPixel = strtoull(arg, NULL, 16), gTexInfoLeft = 2;
+        host_logf("[lab] texinfo %016llx", (unsigned long long)gTexInfoPixel);
+    } else if (!strcmp(line, "hidep")) {
+        extern uint64_t gHidePixel;
+        gHidePixel = strtoull(arg, NULL, 16);
+        host_logf("[lab] hidep %016llx", (unsigned long long)gHidePixel);
+    } else if (!strcmp(line, "cam")) {
+        /* cam x y z tx ty tz: the game camera there, looking at the target (game: NebulaMods.cpp); cam off */
+        extern void nebula_ps3_lab_camera(const float*, const float*) __attribute__((weak));
+        float c[6];
+        const int n = sscanf(arg, "%f %f %f %f %f %f", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
+        if (nebula_ps3_lab_camera) nebula_ps3_lab_camera(n == 6 ? c : NULL, n == 6 ? c + 3 : NULL);
+        host_logf("[lab] cam %s", n == 6 ? arg : "off");
+    } else if (!strcmp(line, "view")) {
+        /* view 1: the first-person camera (Mario's eyes); view 0 ends it */
+        extern int nebula_ps3_lab_view(int) __attribute__((weak));
+        const int ok = gStageNamed && nebula_ps3_lab_view && nebula_ps3_lab_view(atoi(arg));
+        host_logf("[lab] view %d: %s", atoi(arg), ok ? "done" : "refused");
+    } else if (!strcmp(line, "fps")) {
+        gDbg.fps_mode = atoi(arg) % FPS_MODES;
+        host_logf("[lab] fps mode %d", gDbg.fps_mode);
+    } else if (!strcmp(line, "pacing")) {
+        gDbg.pacing = atoi(arg) % PACING_MODES;
+        host_logf("[lab] pacing %d", gDbg.pacing);
+    } else if (!strcmp(line, "res")) {
+        int o = -1, i = -1;
+        sscanf(arg, "%d %d", &o, &i);
+        if (o >= 0) render_rsx_video_set_next(0, o);
+        if (i >= 0) render_rsx_video_set_next(1, i);
+        host_logf("[lab] res: output %d internal %d asked", o, i);
+    } else if (!strcmp(line, "opt")) {
+        char* v = strchr(arg, ' ');
+        if (v) *v++ = 0;
+        const int r = debug_opt(arg, v ? atoi(v) : 0, v != NULL);
+        host_logf(r < 0 ? "[lab] opt: no switch named %s" : v ? "[lab] opt %s = %d" : "[lab] opt %s is %d", arg, r);
+    } else if (!strcmp(line, "opts")) {
+        static char all[1300];
+        debug_opt_list(all, sizeof(all));
+        host_logf("[lab] opts: %s", all);
+    } else if (!strcmp(line, "gpuprof")) {
+        extern int gGpuProf;
+        gGpuProf = atoi(arg) > 0 ? atoi(arg) : 16;
+        host_logf("[lab] gpuprof: %d frames", gGpuProf);
+    } else if (!strcmp(line, "screenreport")) { /* every draw of the next frame with its screen box, and the frame copies' readers */
+        extern int gReportScreen;
+        gReportScreen = 2;
+        host_logf("[lab] screen report armed");
+    } else if (!strcmp(line, "gpudraws")) {
+        extern int gGpuDrawsWanted;
+        gGpuDrawsWanted = 1;
+#if defined(SMG_PROFILE)
+    } else if (!strcmp(line, "profphase")) {
+        gProfPhaseOnly = atoi(arg);
+        host_logf("[lab] profile: phase %d only", gProfPhaseOnly);
+#endif
+    } else if (!strcmp(line, "shot")) {
+        gDbg.screenshot = 1;
+    } else if (!strcmp(line, "mem")) {
+        debug_memory_report();
+    } else if (!strcmp(line, "report")) {
+        gLabReport = 1;
+    } else if (!strcmp(line, "dump")) {
+        gDbg.dump_draws = 2;
+    } else if (!strcmp(line, "exit")) {
+        if (!gExitReason) gExitReason = "lab: exit";
+    } else {
+        host_logf("[lab] unknown command: %s", line);
+    }
+}
+static void lab_tick(void) {
+    if (!lab_on()) return;
+    static int first = 1;
+    lab_frame();
+    if (first) first = 0, lab_mark("present"), gLabWin.since = now_ns();
+    if (lab_quit() && !gExitReason) gExitReason = "lab: quit";
+    char line[160];
+    while (lab_poll(line, sizeof(line))) {
+        host_logf("[lab] command: %s", line);
+        lab_command(line);
+    }
+    if (gLabWin.steps >= 120) {
+        static const char* const pn[GAME_PHASES] = {"update", "anim", "extra", "capture", "drawlist", "frameend"};
+        const uint64_t t = now_ns();
+        const double secs = (double)(t - gLabWin.since) / 1e9, n = (double)gLabWin.steps;
+        uint32_t shown[5], rsx[6];
+        render_rsx_lab_take(shown, rsx);
+        const uint32_t pics = shown[0] + shown[1] + shown[2] + shown[3];
+        char ph[256];
+        int at = 0;
+        for (unsigned k = 0; k < GAME_PHASES; k++) {
+            if (k == 2 || k == 3) { gLabPhaseNs[k] = gLabPhaseMax[k] = 0; continue; }
+            at += snprintf(ph + at, sizeof(ph) - (size_t)at, " %s %.1f/%.1f", pn[k], (double)gLabPhaseNs[k] / n / 1e6, (double)gLabPhaseMax[k] / 1e6);
+            gLabPhaseNs[k] = gLabPhaseMax[k] = 0;
+        }
+        host_logf("[lab] perf %s: %.1f steps/s, %.1f pictures/s; shown 1r %u 2r %u 3r %u more %u longest %u; step %.1f/%.1f ms over17 %u over20 %u; "
+                  "game %.1f/%.1f render %.1f/%.1f submit %.1f/%.1f;%s; rsx frame %.1f/%.1f ms period %.1f/%.1f wait %.1f ms/frame; "
+                  "draws %u verts %u unbuilt %u dropped %u free %u MB; res %d/%d",
+                  gLabStage, n / secs, (double)pics / secs, shown[0], shown[1], shown[2], shown[3], shown[4],
+                  (double)gLabWin.frame / n, (double)gLabWin.frameMax, gLabWin.over17, gLabWin.over20,
+                  (double)gLabWin.game / n, (double)gLabWin.gameMax, (double)gLabWin.render / n, (double)gLabWin.renderMax,
+                  (double)gLabWin.submit / n, (double)gLabWin.submitMax, ph,
+                  rsx[1] / 1000.0, rsx[2] / 1000.0, rsx[4] / 1000.0, rsx[5] / 1000.0, rsx[0] ? rsx[3] / 1000.0 / rsx[0] : 0.0,
+                  gDbg.draws, gDbg.vertices, gLabUnbuilt, gLabDropped, gDbg.mem_free_kb >> 10,
+                  render_rsx_video_now(0), render_rsx_video_now(1));
+        gLabUnbuilt = gLabDropped = 0;
+        memset(&gLabWin, 0, sizeof(gLabWin));
+        gLabWin.since = t;
+    }
+}
+
 /* Every frame kicks it (frame_wait). No frame for 15 s (60 before the first): the game is stuck. Write where it stopped and
    leave to the XMB, so the console needs no power-off. Like Ship of Gadeguion's rsx-watchdog. */
 /* A frame of something else than the game (the first start's setup screen): the watchdog sees the console alive. */
 void host_frame_kick(void) { gWatchdogFrames++; }
 /* The setup screen (setup_screen.c) runs before the frame loop: it asks here whether Quit Game came. */
 int host_exit_requested(void) { return gExitReason != NULL; }
+/* The lab heartbeat's stall line (ps3lab.h, lab.c): what each thread is in, read without any lock (the watchdog's own
+   report wrote nothing in the Good Egg hangs, 2026-12-30: a lock it takes is likely held by the stuck thread). */
+void host_stall_info(char* out, size_t n) {
+    extern const char* volatile gRenderWhere;
+    extern volatile uint32_t gRenderWhereA, gRenderWhereB, gRenderSteps;
+    const uint64_t now = sysGetSystemTime();
+    int at = snprintf(out, n, "[stall] frame %u; render thread %s (%llu ms), at %s %u %u, step %u; game thread %s%s (%llu ms); "
+                      "last step %s; last host call %s, real one %s (frame %u); lock %d; history ",
+                      gFrames, (const char*)gRenderState, (unsigned long long)((now - gRenderSince) / 1000),
+                      gRenderWhere ? gRenderWhere : "?", (unsigned)gRenderWhereA, (unsigned)gRenderWhereB, (unsigned)gRenderSteps,
+                      gGameWait[0] ? "waiting for " : "running ", gGameWait[0] ? (const char*)gGameWait : "(no known wait)",
+                      gGameWait[0] ? (unsigned long long)((now - gGameWaitSince) / 1000) : 0ull, gLastStep, gSvcLast, gSvcLastMain,
+                      gSvcLastMainFrame, gLockHolder);
+    if (at > 0 && (size_t)at < n) render_where_history(out + at, (unsigned)(n - (size_t)at));
+}
+
 static void watchdog_main(void* arg) {
     (void)arg;
     uint32_t seen = gWatchdogFrames, still = 0;
@@ -2236,7 +3375,7 @@ static void watchdog_main(void* arg) {
     char stats[320];
     render_rsx_stats(stats, sizeof(stats));
     {
-        char mem[768];
+        char mem[1024];
         mem_report(mem, sizeof(mem));
         host_logf("watchdog: %s", mem);
     }
@@ -2288,6 +3427,7 @@ int main(void) {
     if (gLogFile) log_start_async();
     plat_step(gLogFile ? "log opened" : "log open FAILED");
     host_logf("host started");
+    if (lab_start()) { extern int gLabStamps; gLabStamps = 1; host_logf("lab link on (TCP 40404)"); }
     plat_step("first log line written");
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, on_sysutil, NULL);
     plat_step("sysutil callback registered");
@@ -2323,6 +3463,12 @@ int main(void) {
             FILE* f = fopen(USRDIR "/no_ps3_saves", "rb");
             if (f) fclose(f), gPs3SavesOff = 1, host_logf("switch: USRDIR/no_ps3_saves is there: saves in the game folder only");
         }
+        {
+            extern int gTilePitchOff;
+            FILE* f = fopen(USRDIR "/no_tile1080", "rb");
+            if (f) fclose(f), gTilePitchOff = 1, host_logf("switch: USRDIR/no_tile1080 is there: frame rows at width * 4 (1080p not tiled)");
+        }
+        if (session_boot()) host_logf("switch: a play session (%s)", session_mode() == 1 ? "record" : "replay");
         if (gSwitch[3]) render_rsx_no_1080();
         if (gSwitch[4]) render_rsx_own_ring();
         audio_options(gSwitch[1], gSwitch[2]);
@@ -2334,8 +3480,8 @@ int main(void) {
         plat_step("video: rsx init");
         if (render_rsx_init(&w, &h)) {
             render_init(render_rsx_backend(), w, h);
-            host_logf("video: %ux%u, %d pixel programs, %d vertex programs", w, h, render_rsx_load_programs(USRDIR "/programs.bin"),
-                      render_rsx_load_vprograms(USRDIR "/vprograms.bin"));
+            host_logf("video: %ux%u, %d pixel programs, %d vertex programs", w, h, render_rsx_load_programs(host_programs_path()),
+                      render_rsx_load_vprograms(host_vprograms_path()));
             plat_step("video: ready");
         } else {
             host_logf("video: RSX init failed");
@@ -2366,6 +3512,8 @@ int main(void) {
     else {
         plat_step("xmb pictures");
         xmb_setup(gGameId, gPakSize); /* ICON0, save heads, title: once per store */
+        room_init();
+        { extern void smg_stream_headers_warm(void); smg_stream_headers_warm(); }
     }
 #endif
 
@@ -2471,7 +3619,7 @@ int main(void) {
     host_logf("game attached; running");
 #if defined(__PPU__)
     {
-        char mem[768];
+        char mem[1024];
         mem_report(mem, sizeof(mem));
         host_logf("%s", mem);
     }

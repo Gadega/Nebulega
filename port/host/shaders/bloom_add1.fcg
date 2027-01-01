@@ -1,0 +1,10 @@
+// The bloom over the scene from one picture (render_rsx.c: level 1 and level 2 summed first at level 1's size), drawn
+// adding into the frame: m[0].x its weight; pixels adding less than m[0].z are killed (the frame keeps what it had, the
+// RSX neither reads nor writes it). Nebula: game_bloom.hlsl CompositePS.
+struct V { float4 color : COLOR0; float4 uv0 : TEXCOORD0; };
+uniform float4 m[1];
+void main(V i, uniform sampler2D t0 : TEXUNIT0, out float4 o : COLOR) {
+    const float3 c = tex2D(t0, i.uv0.xy).rgb * m[0].x;
+    if (max(c.r, max(c.g, c.b)) < m[0].z) discard;
+    o = float4(c, 0.0);
+}

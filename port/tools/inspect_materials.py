@@ -1,6 +1,6 @@
 from pathlib import Path
 import struct,subprocess,tempfile
-r=Path('~/smg-ps3/nebula-ps3');pak=Path('/mnt/c/Users/<user>/Desktop/Mario galaxy ps3/game.pak')
+r=Path('~/smg-ps3/nebula-ps3');pak=Path('~/Desktop/Mario galaxy ps3/game.pak')
 src='#include <stddef.h>\n#include <stdio.h>\n#include "nebula_model.h"\nint main(){printf("%zu %zu %zu\\n",sizeof(NebulaModelMaterial),offsetof(NebulaModelMaterial,forms_at),sizeof(NebulaModelForm));}\n'
 with tempfile.TemporaryDirectory() as t:
  d=Path(t);(d/'p.c').write_text(src);subprocess.run(['cc','-I'+str(r.parent/'ref/nebula/native/include'),str(d/'p.c'),'-o',str(d/'p')],check=True)

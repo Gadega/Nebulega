@@ -1,14 +1,18 @@
 # Nebulega - Nebula for the PS3
 
-**Port by: Gadega** · version **0.2.0-alpha**
+**Port by: Gadega** · version **0.3.0-alpha**
+
+> ### Native 1080p at 60 fps
+> Super Mario Galaxy drawn at a full 1920x1080 and 60 frames per second on a real PS3, with even frame times,
+> in almost every galaxy.
 
 Nebulega runs **Super Mario Galaxy** natively on the PlayStation 3. It is built on
 [Nebula](https://github.com/keepvaibin/nebula), the native PC port of the game's decompilation, with a PS3 host
-written for the console: RSX rendering, SPU audio, SPU skinning and particles, DualShock 3 and PS Move input, and
-real PS3 saved data.
+written for the console: RSX rendering at 1080p, heavy work on the SPUs (audio, skinning, animation, shadow rays,
+draw commands), DualShock 3 and PS Move input, and real PS3 saved data.
 
-> **This is an alpha.** It is playable from start to finish of what has been tested, but the frame rate is not yet a
-> locked 60 in busy scenes and some effects are still wrong. See [Known issues](docs/KNOWN_ISSUES.md).
+> **This is an alpha.** It is playable from start to finish of what has been tested and holds 60 fps at 1080p almost
+> everywhere, but a few busy scenes still dip and some effects are still wrong. See [Known issues](docs/KNOWN_ISSUES.md).
 
 **No game files are included or distributed.** You need your own copy of Super Mario Galaxy (USA, `RMGE01`) as a disc
 image you dumped yourself. The converter turns it into the files the port reads; nothing of the game ships with
@@ -34,10 +38,10 @@ The full, step-by-step tutorial (FTP and USB) is in **[docs/INSTALL.md](docs/INS
 |---|---|
 | Boot, file select, saving | Works. Each game file is its own PS3 save, with its character's head as the icon. |
 | Gameplay | Playable. Spin by Square or by shaking the controller; Ray and Star Ball steering by stick. |
-| Graphics | Most galaxies render correctly; some effects are missing or wrong (see the known issues). |
-| Frame rate | 60 fps in many places; busy scenes drop to 40-50 fps. The main work for the next versions. |
+| Graphics | Most galaxies render correctly, skies and glow included; some effects are missing or wrong (see the known issues). |
+| Frame rate | 60 fps at 1080p almost everywhere with even frame times; a few busy scenes still dip (see the known issues). |
 | Audio | Music and effects on the SPUs. |
-| Resolution | 720p. 1080p is experimental (video memory runs short). |
+| Resolution | 1080p by default (480p and 720p too, and lower internal resolutions). |
 | Cutscenes | Play with their sound (some pictures skipped in busy moments). |
 | Install | First-start setup screen: game file by FTP (recommended) or from a FAT32 USB drive (~4 minutes). |
 

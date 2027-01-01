@@ -184,6 +184,7 @@ BossBegoman::BossBegoman(const char* pName)
 }
 
 void BossBegoman::init(const TableIter& rIter) {
+    MR::prefetchBossBGM(MR::BossBgmID_Begoman);  // the boss music read ahead (MR::prefetchStageBGM)
     initCore(rIter, "BossBegoman", true);
 
     MR::calcGravity(this);

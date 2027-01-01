@@ -10,6 +10,10 @@
 NEBULA_TUNABLE_NAMED(f32, cNum_updateHostRotateMtx_f1, "updateHostRotateMtx.f1", 180.0f);
 NEBULA_TUNABLE_NAMED(f32, cNum_updateInfo_f1, "updateInfo.f1", 0.01f);
 
+#if defined(NEBULA_PS3)
+extern "C" int smg_rot_sign(void) __attribute__((weak));
+#endif
+
 namespace NrvMapPartsRailRotator {
     NEW_NERVE(HostTypeWait, MapPartsRailRotator, Wait);
     NEW_NERVE(HostTypeRotateAtPoint, MapPartsRailRotator, Rotate);
@@ -107,7 +111,14 @@ void MapPartsRailRotator::updateInfo(s32 point) {
         f32 angle = 0.0f;
         MR::getMapPartsArgRailRotateAngle(&angle, mHost, point);
         // A time under one step turns the whole angle in one step.
-        mRotateSpeed = time > 0 ? angle / time : angle;
+#if defined(NEBULA_PS3)
+        // opt rotsign (2026-12-29): the original divides by the time whatever its sign; a negative time turns the other
+        // way (Dark Matter Plant's second start platform, StartMoveStepB, time -90: it turned +45 degrees a step instead).
+        const bool timeOk = (smg_rot_sign && smg_rot_sign()) ? time != 0 : time > 0;
+#else
+        const bool timeOk = time > 0;
+#endif
+        mRotateSpeed = timeOk ? angle / time : angle;
     } else {
         f32 speed = -1.0f;
         MR::getMapPartsArgRailRotateSpeed(&speed, mHost, point);

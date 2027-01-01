@@ -1,0 +1,11 @@
+/* Debug (opt crystaltest 10), the crystals' highlight layer: 10 TEXCOORD2 (the clip position copy) / 4000 + 0.5,
+   11 TEXCOORD1 (uv1) the same way: whether uv1 carries the clip position. */
+#define MODE 10
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;float4 cc : TEXCOORD2;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, out float4 outColor : COLOR) {
+#if MODE == 10
+ outColor=float4(saturate(i.cc.xyz/4000.0+0.5),1.0);
+#else
+ outColor=float4(saturate(i.uv1/4000.0+0.5),1.0);
+#endif
+}

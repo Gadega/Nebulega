@@ -34,7 +34,14 @@ void KCollisionServer::init(void* pData, const void* pMapData) {
     }
 }
 
+#if defined(NEBULA_PS3)
+u32 KCollisionServer::sPs3DataEpoch = 1;
+#endif
+
 void KCollisionServer::setData(void* pData) {
+#if defined(NEBULA_PS3)
+    ps3DataChanged();
+#endif
     const NcolHeader* pHeader = static_cast< const NcolHeader* >(pData);
     if (pHeader->mMagic[0] != 'N' || pHeader->mMagic[1] != 'C' || pHeader->mMagic[2] != 'O' || pHeader->mMagic[3] != 'L') {
         NEBULA_PANIC("KCollisionServer: a collision file the importer did not cook");
@@ -58,6 +65,9 @@ void KCollisionServer::setData(void* pData) {
 }
 
 void KCollisionServer::setModel(KCLFile* pModel) {
+#if defined(NEBULA_PS3)
+    ps3DataChanged();
+#endif
     mFile = pModel;
 }
 
@@ -571,6 +581,75 @@ KC_PrismData* KCollisionServer::checkArrow(const Vec3f& rOrigin, const Vec3f& rD
 
     return bestPrism;
 }
+
+#if defined(NEBULA_PS3)
+// The start of checkArrow, line for line, for the rays an SPU walks (KCollision.hpp).
+bool KCollisionServer::arrowSetup(const Vec3f& rOrigin, const Vec3f& rDir, ArrowStart* pStart) const {
+    if (rDir.x == 0.0f && rDir.y == 0.0f && rDir.z == 0.0f) {
+        return false;
+    }
+
+    f32 length;
+    Vec3f dir(rDir);
+    f32 startT = 0.0f;
+    MR::separateScalarAndDirection(&length, &dir, dir);
+
+    if (MR::isNearZero(dir)) {
+        return false;
+    }
+
+    Vec3f hitPoint;
+    V3u cell;
+    Vec3f start(rOrigin);
+    start.x -= mFile->mMin.x;
+    start.y -= mFile->mMin.y;
+    start.z -= mFile->mMin.z;
+
+    cell.setUsingCast(start);
+
+    if (isInsideMinMaxInLocalSpace(cell)) {
+        hitPoint.set(start);
+    } else {
+        Vec3f boxMax;
+        boxMax.x = (f32)(u32)~mFile->mXMask;
+        boxMax.y = (f32)(u32)~mFile->mYMask;
+        boxMax.z = (f32)(u32)~mFile->mZMask;
+
+        auto isEnteredAt = [&](f32 dirAxis, f32 startAxis, f32 boxMaxAxis) {
+            if (dirAxis == 0.0f) {
+                return false;
+            }
+
+            f32 edge = 0.0f < dirAxis ? 0.0f : boxMaxAxis;
+            startT = (edge - startAxis) / dirAxis;
+
+            if (!(0.0f <= startT && startT <= length)) {
+                return false;
+            }
+
+            Vec3f step(dir);
+            step.scale(startT);
+            hitPoint.set(step);
+            hitPoint += start;
+            cell.setUsingCast(hitPoint);
+            return isInsideMinMaxInLocalSpace(cell);
+        };
+
+        if (!isEnteredAt(dir.x, start.x, boxMax.x) && !isEnteredAt(dir.y, start.y, boxMax.y) && !isEnteredAt(dir.z, start.z, boxMax.z)) {
+            return false;
+        }
+    }
+
+    pStart->mDir = dir;
+    pStart->mLength = length;
+    pStart->mStartT = startT;
+    pStart->mHitPoint = hitPoint;
+    pStart->mCell[0] = cell.x;
+    pStart->mCell[1] = cell.y;
+    pStart->mCell[2] = cell.z;
+    return true;
+}
+#endif
 
 // distances: 0 the face plane, 1-3 the three edge planes (the third offset by the prism height). A one-sided test also
 // misses when the centre is nearer the face plane than the edge or corner; a thick one misses only when the sphere is wholly

@@ -2488,6 +2488,15 @@ namespace {
         NebulaMods::sCameraSet = sCameraPosition || sCameraTarget || sCameraFov > 0.0f;
     }
 
+#if defined(NEBULA_PS3)
+}
+// The lab's `cam x y z tx ty tz` / `cam off` (host.c, between two game steps): the camera put at a point looking at
+// another, as a plugin's set_camera does (CameraDirector::calcPose), to photograph objects up close.
+extern "C" void nebula_ps3_lab_camera(const float* pPosition, const float* pTarget) {
+    apiSetCamera(pPosition, pTarget, 0.0f);
+}
+namespace {
+#endif
     void apiSetCameraNear(float distance) {
         NebulaMods::sCameraNear = distance > 0.0f ? (distance < 1.0f ? 1.0f : distance) : 0.0f;
     }

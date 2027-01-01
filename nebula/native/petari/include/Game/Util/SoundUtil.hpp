@@ -127,6 +127,11 @@ namespace MR {
     void limitedStarPieceHitSound();
     void startCurrentStageBGM();
     SoundHandle* startBossBGM(s32);
+    // The music's sequence read ahead (the PS3's reader thread; elsewhere nothing), by those that start it later: a boss
+    // starting its music read the page holding it in play, 42-68 ms (Good Egg, Bonefin; 2026-12-30).
+    void prefetchStageBGM(const char*);
+    void prefetchBossBGM(s32);
+    void prefetchStageBGMID(u32 soundId);
     SoundHandle* startEventBGM(s32);
     SoundHandle* startAfterBossBGM();
 };  // namespace MR

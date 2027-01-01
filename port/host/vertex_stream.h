@@ -1,6 +1,9 @@
 /* Dense CPU-generated vertices: unused RSX inputs are explicitly disabled. */
 #ifndef SMG_VERTEX_STREAM_H
 #define SMG_VERTEX_STREAM_H
+/* debug (opt streamzraw 1, 2026-12-30): depth as the RSX vertex programs write it (w - 2z, unclamped) in place of the
+   clamped screen depth, to see whether the clamp is what keeps CPU-shaded skies clean */
+extern int gStreamZRaw;
 typedef struct StreamPlan {uint8_t offset[10],field[10],floats;} StreamPlan;
 static void make_stream_plan(const uint8_t layout[24],StreamPlan *p) {
     memset(p,0,sizeof(*p));p->floats=4;
@@ -15,7 +18,7 @@ static void pack_stream_vertex(const RVertex *v,uint32_t width,uint32_t height,
     const float cw=v->w!=0.0f?1.0f/v->w:1.0f;
     out[0]=(v->x/(float)width*2.0f-1.0f)*cw;
     out[1]=(1.0f-v->y/(float)height*2.0f)*cw;
-    out[2]=(v->z*2.0f-1.0f)*cw;out[3]=cw;
+    out[2]=gStreamZRaw?v->v.pos[3]-2.0f*v->v.pos[2]:(v->z*2.0f-1.0f)*cw;out[3]=cw;
     for(unsigned slot=0;slot<10;slot++)if(p->offset[slot])
         memcpy(out+p->offset[slot],varying_field(&v->v,p->field[slot]),16);
 }
@@ -41,7 +44,7 @@ static inline void pack_stream_fast(const RVertex* v, const StreamFast* f, float
     const float cw = v->w != 0.0f ? 1.0f / v->w : 1.0f;
     out[0] = (v->x * f->sx - 1.0f) * cw;
     out[1] = (1.0f - v->y * f->sy) * cw;
-    out[2] = (v->z * 2.0f - 1.0f) * cw;
+    out[2] = gStreamZRaw ? v->v.pos[3] - 2.0f * v->v.pos[2] : (v->z * 2.0f - 1.0f) * cw;
     out[3] = cw;
     /* Behind the eye (the RSX clips: render_core gRsxClips), depth exactly from the clip position: the screen depth is
        clamped there, and the triangle's cut at the near plane would take it. */

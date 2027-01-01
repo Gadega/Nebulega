@@ -12,6 +12,15 @@
 extern "C" {
 const NebulaHostServices* nebula_host(void);
 __attribute__((noreturn)) void nebula_fatal(const char* format, ...);
+#if NEBULA_PS3
+// The host's reader thread (host.c): a ticket for a read into dst (0: none, read it yourself), then its answer.
+int smg_async_read(s32 file, u64 offset, u32 size, void* dst);
+int smg_async_wait(int ticket);
+int smg_async_poll(int ticket);
+extern int gPartialPageOff;  // host.c, opt partialpageoff 1: a page not read yet is read whole where it is needed
+extern int gPageCheck;       // host.c, opt pagecheck 1: each page read in parts compared with the store once it is in
+void smg_log(const char*, ...);
+#endif
 }
 
 namespace {
@@ -113,8 +122,102 @@ namespace GameAssets {
             return (size + cLazyPage - 1u) & ~(cLazyPage - 1u);
         }
 
+#if NEBULA_PS3
+        // Pages read ahead by the host's reader thread (prefetch): a page's state is 2 until its read is answered.
+        // A ticket: > 0 on its way, 0 none (or read), -1 failed.
+        struct Pending {
+            const u8* mPage;
+            u8* mState;    // the page's state (2 while this is pending)
+            int mTicket;
+            int mTicket2;  // a part read first (ensure): the page's other part
+            u32 mFrom, mTo;  // the part read first, in the page (none: equal)
+            s32 mEntry;      // the folder's store file, the page's place in it and its bytes (opt pagecheck)
+            u32 mOffset, mBytes;
+        };
+        Pending sPending[16];
+        u32 sPendingCount;
+
+        Pending* findPending(const u8* pPage) {
+            for (u32 k = 0; k < sPendingCount; k++) {
+                if (sPending[k].mPage == pPage) {
+                    return &sPending[k];
+                }
+            }
+            return nullptr;
+        }
+
+        // Reads the reader thread has answered: their pages are in (state 1) without anyone waiting for them. A failed one
+        // stays pending, for ensure to read the page again.
+        void retirePending() {
+            for (u32 k = sPendingCount; k-- > 0;) {
+                Pending& rPending = sPending[k];
+                int* const tickets[2] = {&rPending.mTicket, &rPending.mTicket2};
+                bool open = false, failed = false;
+                for (int* pTicket : tickets) {
+                    if (*pTicket > 0) {
+                        const int answer = smg_async_poll(*pTicket);
+                        if (answer == 0) {
+                            open = true;
+                        } else {
+                            *pTicket = answer > 0 ? 0 : -1;
+                        }
+                    }
+                    failed = failed || *pTicket < 0;
+                }
+                if (!open && !failed) {
+                    if (gPageCheck != 0 && rPending.mTo > rPending.mFrom) {
+                        static u8 sCheck[64u << 10];
+                        static u32 sChecked, sDiffer;
+                        const NebulaHostServices* const host = nebula_host();
+                        u32 differ = 0;
+                        for (u32 at = 0; at < rPending.mBytes; at += sizeof(sCheck)) {
+                            const u32 n = rPending.mBytes - at < sizeof(sCheck) ? rPending.mBytes - at : static_cast< u32 >(sizeof(sCheck));
+                            if (host->asset_read(host->user, rPending.mEntry, rPending.mOffset + at, n, sCheck) == static_cast< s32 >(n)) {
+                                for (u32 b = 0; b < n; b++) {
+                                    differ += sCheck[b] != rPending.mPage[at + b];
+                                }
+                            }
+                        }
+                        sChecked++, sDiffer += differ != 0;
+                        smg_log("[page-check] folder %d page at %u (%u bytes, part %u-%u read first): %u bytes differ; %u pages checked, %u differ\n",
+                                rPending.mEntry, rPending.mOffset, rPending.mBytes, rPending.mFrom, rPending.mTo, differ, sChecked, sDiffer);
+                    }
+                    *rPending.mState = 1;
+                    rPending = sPending[--sPendingCount];
+                }
+            }
+        }
+
+        // The read of the page at pPage, waited for: true when its bytes are in (none pending: false).
+        bool finishPending(const u8* pPage) {
+            for (u32 k = 0; k < sPendingCount; k++) {
+                if (sPending[k].mPage == pPage) {
+                    const int ticket = sPending[k].mTicket, ticket2 = sPending[k].mTicket2;
+                    sPending[k] = sPending[--sPendingCount];
+                    const bool first = ticket == 0 || (ticket > 0 && smg_async_wait(ticket) > 0);
+                    const bool second = ticket2 == 0 || (ticket2 > 0 && smg_async_wait(ticket2) > 0);
+                    return first && second;
+                }
+            }
+            return false;
+        }
+#endif
+
         void release(const Mapped& rMapped) {
             const NebulaHostServices* const host = nebula_host();
+#if NEBULA_PS3
+            // No read may land in pages that are given back.
+            if (rMapped.mPages != nullptr) {
+                const u8* const pStart = static_cast< const u8* >(rMapped.mData);
+                for (u32 k = 0; k < sPendingCount;) {
+                    if (sPending[k].mPage >= pStart && sPending[k].mPage < pStart + lazyReserved(rMapped.mSize)) {
+                        finishPending(sPending[k].mPage);
+                    } else {
+                        k++;
+                    }
+                }
+            }
+#endif
             const uintptr_t start = reinterpret_cast< uintptr_t >(rMapped.mData);
             RenderTexture::forget(start, start + rMapped.mSize);
             if (rMapped.mPages != nullptr) {
@@ -226,6 +329,11 @@ namespace GameAssets {
         if (size == 0) {
             return;
         }
+#if NEBULA_PS3
+        if (sPendingCount != 0) {
+            retirePending();
+        }
+#endif
         const uintptr_t at = reinterpret_cast< uintptr_t >(p);
         for (u32 i = 0; i < sMappedCount; i++) {
             const Mapped& rMapped = sMapped[i];
@@ -238,12 +346,87 @@ namespace GameAssets {
             const u64 end = static_cast< u64 >(at - start) + size;
             const u32 to = static_cast< u32 >((end < rMapped.mSize ? end : rMapped.mSize) + cLazyPage - 1u) / cLazyPage;
             for (u32 page = from; page < to; page++) {
-                if (rMapped.mPages[page] != 0) {
+                if (rMapped.mPages[page] == 1) {
                     continue;
                 }
                 u8* const pPage = static_cast< u8* >(rMapped.mData) + static_cast< size_t >(page) * cLazyPage;
                 const u32 offset = page * cLazyPage;
                 const u32 bytes = rMapped.mSize - offset < cLazyPage ? rMapped.mSize - offset : cLazyPage;
+#if NEBULA_PS3
+                if (rMapped.mPages[page] == 2) {
+                    // A page whose part was read first: bytes in that part are in; a small other part is read here too
+                    // (the reader writes the same bytes there). Waiting for the rest cost a song's start 36-43 ms.
+                    Pending* const pPending = findPending(pPage);
+                    if (pPending != nullptr && pPending->mTo > pPending->mFrom && pPending->mTicket >= 0 && pPending->mTicket2 >= 0) {
+                        const u32 qFrom = page == from ? static_cast< u32 >(at - start) - offset : 0u;
+                        const u32 qTo = end - offset < bytes ? static_cast< u32 >(end - offset) : bytes;
+                        if (qFrom >= pPending->mFrom && qTo <= pPending->mTo) {
+                            continue;
+                        }
+                        if (gPartialPageOff == 0 && qTo - qFrom < cLazyPage / 2u) {
+                            if (host->asset_read(host->user, rMapped.mEntry, offset + qFrom, qTo - qFrom, pPage + qFrom) != static_cast< s32 >(qTo - qFrom)) {
+                                nebula_fatal("folder %d: its bytes at %u cannot be read in", rMapped.mEntry, offset + qFrom);
+                            }
+                            if (qFrom <= pPending->mTo && qTo >= pPending->mFrom) {
+                                pPending->mFrom = qFrom < pPending->mFrom ? qFrom : pPending->mFrom;
+                                pPending->mTo = qTo > pPending->mTo ? qTo : pPending->mTo;
+                            }
+                            continue;
+                        }
+                    }
+                    // Read ahead (prefetch), its memory committed: waited for, or read here when the read failed.
+                    if (!finishPending(pPage) && host->asset_read(host->user, rMapped.mEntry, offset, bytes, pPage) != static_cast< s32 >(bytes)) {
+                        nebula_fatal("folder %d: its bytes at %u cannot be read in", rMapped.mEntry, offset);
+                    }
+                    rMapped.mPages[page] = 1;
+                    continue;
+                }
+                // A small part of a page not read yet (a song of JaiSeq: tens of KB): those bytes read here, the rest of the
+                // page by the reader thread, in two reads around them (nothing writes the bytes the caller uses now). A new
+                // song's whole 1 MB page cost the game thread 42-68 ms in play (Bonefin's boss, 2026-12-30).
+                {
+                    const u32 inFrom = page == from ? static_cast< u32 >(at - start) - offset : 0u;
+                    const u32 inTo = end - offset < bytes ? static_cast< u32 >(end - offset) : bytes;
+                    if (gPartialPageOff == 0 && inTo - inFrom < cLazyPage / 2u && sPendingCount < 16) {
+                        if (host->memory_commit(host->user, pPage, cLazyPage) == 0 ||
+                            host->asset_read(host->user, rMapped.mEntry, offset + inFrom, inTo - inFrom, pPage + inFrom) !=
+                                static_cast< s32 >(inTo - inFrom)) {
+                            nebula_fatal("folder %d: its bytes at %u cannot be read in (out of memory?)", rMapped.mEntry, offset + inFrom);
+                        }
+                        const int before = inFrom > 0 ? smg_async_read(rMapped.mEntry, offset, inFrom, pPage) : 0;
+                        const int after = inTo < bytes && (inFrom == 0 || before != 0)
+                                              ? smg_async_read(rMapped.mEntry, offset + inTo, bytes - inTo, pPage + inTo)
+                                              : 0;
+                        if ((inFrom == 0 || before != 0) && (inTo == bytes || after != 0)) {
+                            if (before != 0 || after != 0) {
+                                sPending[sPendingCount].mPage = pPage;
+                                sPending[sPendingCount].mState = &rMapped.mPages[page];
+                                sPending[sPendingCount].mTicket = before;
+                                sPending[sPendingCount].mTicket2 = after;
+                                sPending[sPendingCount].mFrom = inFrom;
+                                sPending[sPendingCount].mTo = inTo;
+                                sPending[sPendingCount].mEntry = rMapped.mEntry;
+                                sPending[sPendingCount].mOffset = offset;
+                                sPending[sPendingCount].mBytes = bytes;
+                                sPendingCount++;
+                                rMapped.mPages[page] = 2;
+                            } else {
+                                rMapped.mPages[page] = 1;
+                            }
+                            continue;
+                        }
+                        // No reader free: the parts not on their way read here.
+                        const bool beforeIn = before != 0 && smg_async_wait(before) > 0;
+                        if ((!beforeIn && inFrom > 0 && host->asset_read(host->user, rMapped.mEntry, offset, inFrom, pPage) != static_cast< s32 >(inFrom)) ||
+                            (inTo < bytes && host->asset_read(host->user, rMapped.mEntry, offset + inTo, bytes - inTo, pPage + inTo) !=
+                                                 static_cast< s32 >(bytes - inTo))) {
+                            nebula_fatal("folder %d: its bytes at %u cannot be read in", rMapped.mEntry, offset);
+                        }
+                        rMapped.mPages[page] = 1;
+                        continue;
+                    }
+                }
+#endif
                 if (host->memory_commit(host->user, pPage, cLazyPage) == 0 ||
                     host->asset_read(host->user, rMapped.mEntry, offset, bytes, pPage) != static_cast< s32 >(bytes)) {
                     nebula_fatal("folder %d: its bytes at %u cannot be read in (out of memory?)", rMapped.mEntry, offset);
@@ -252,6 +435,61 @@ namespace GameAssets {
             }
             return;
         }
+    }
+
+    // ensure's pages read by the host's reader thread now, the game going on (NEBULA_PS3; elsewhere nothing): a later ensure
+    // waits for any still on their way.
+    void prefetch(const void* p, u32 size) {
+#if NEBULA_PS3
+        if (size == 0) {
+            return;
+        }
+        if (sPendingCount != 0) {
+            retirePending();
+        }
+        const uintptr_t at = reinterpret_cast< uintptr_t >(p);
+        for (u32 i = 0; i < sMappedCount; i++) {
+            Mapped& rMapped = sMapped[i];
+            const uintptr_t start = reinterpret_cast< uintptr_t >(rMapped.mData);
+            if (rMapped.mPages == nullptr || at < start || at - start >= rMapped.mSize) {
+                continue;
+            }
+            const NebulaHostServices* const host = nebula_host();
+            const u32 from = static_cast< u32 >(at - start) / cLazyPage;
+            const u64 end = static_cast< u64 >(at - start) + size;
+            const u32 to = static_cast< u32 >((end < rMapped.mSize ? end : rMapped.mSize) + cLazyPage - 1u) / cLazyPage;
+            for (u32 page = from; page < to && sPendingCount < 16; page++) {
+                if (rMapped.mPages[page] != 0) {
+                    continue;
+                }
+                u8* const pPage = static_cast< u8* >(rMapped.mData) + static_cast< size_t >(page) * cLazyPage;
+                const u32 offset = page * cLazyPage;
+                const u32 bytes = rMapped.mSize - offset < cLazyPage ? rMapped.mSize - offset : cLazyPage;
+                if (host->memory_commit(host->user, pPage, cLazyPage) == 0) {
+                    return;
+                }
+                const int ticket = smg_async_read(rMapped.mEntry, offset, bytes, pPage);
+                if (ticket == 0) {
+                    // No reader free: read here (the page is committed now).
+                    if (host->asset_read(host->user, rMapped.mEntry, offset, bytes, pPage) != static_cast< s32 >(bytes)) {
+                        nebula_fatal("folder %d: its bytes at %u cannot be read in", rMapped.mEntry, offset);
+                    }
+                    rMapped.mPages[page] = 1;
+                    continue;
+                }
+                sPending[sPendingCount].mPage = pPage;
+                sPending[sPendingCount].mTicket = ticket;
+                sPending[sPendingCount].mTicket2 = 0;
+                sPending[sPendingCount].mState = &rMapped.mPages[page];
+                sPending[sPendingCount].mFrom = sPending[sPendingCount].mTo = 0;
+                sPendingCount++;
+                rMapped.mPages[page] = 2;
+            }
+            return;
+        }
+#else
+        (void)p, (void)size;
+#endif
     }
 
     // For the host's memory report: each lazy folder's pages read in, of all.
@@ -269,7 +507,7 @@ namespace GameAssets {
             u32 in = 0;
             const u32 pages = lazyReserved(rMapped.mSize) / cLazyPage;
             for (u32 k = 0; k < pages; k++) {
-                in += rMapped.mPages[k];
+                in += rMapped.mPages[k] != 0;
             }
             used += static_cast< u32 >(snprintf(pOut + used, size - used, "%s %u/%u ", pName, in, pages));
         }

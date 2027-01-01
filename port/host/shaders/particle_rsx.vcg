@@ -1,0 +1,29 @@
+// particle_instances.hlsl on the RSX (render_rsx.c, the core's RParticles): each particle's rows are read once per
+// corner through the attribute frequency divider (index / corners), the corner table through its modulo (index % corners),
+// so the PPU writes only the game's rows. The same math as render_core.c particle_chunk:
+//   clip = rc[0..3] * (r * corner), rc = projection times the draw's matrix, r = the particle's matrix (rows 0-2);
+//   coordinates by the draw's mode (rc[5]: mode 0, 1, 2 weights); colours from the words row (bytes / 255).
+// Outputs as render_rsx.c kParticle lays them out: COLOR0 prm, COLOR1 env, TEXCOORD0 uv0, TEXCOORD1 uv1, TEXCOORD2 the
+// clip position. Screen place as flat.vcg: rc[4] (x scale, y scale, x offset, y offset), depth w - 2z.
+uniform float4 rc[6];
+void main(float4 r0 : POSITION, float4 r1 : TEXCOORD0, float4 r2 : TEXCOORD1,
+          float4 c0 : COLOR0, float4 c1 : COLOR1,
+          float4 r6 : TEXCOORD2, float4 r7 : TEXCOORD3, float4 r8 : TEXCOORD4,
+          float4 pp : TEXCOORD5, float4 st : TEXCOORD6,
+          out float4 oPosition : POSITION, out float4 oc0 : COLOR0, out float4 oc1 : COLOR1,
+          out float4 ot0 : TEXCOORD0, out float4 ot1 : TEXCOORD1, out float4 ot2 : TEXCOORD2) {
+    const float4 p = float4(pp.xyz, 1.0);
+    const float4 local = float4(dot(r0, p), dot(r1, p), dot(r2, p), 1.0);
+    const float4 clip = float4(dot(rc[0], local), dot(rc[1], local), dot(rc[2], local), dot(rc[3], local));
+    oPosition = float4(rc[4].x * clip.x + rc[4].z * clip.w, rc[4].y * clip.y + rc[4].w * clip.w, clip.w - 2.0 * clip.z, clip.w);
+    const float4 s1 = float4(st.xy, 1.0, 1.0);
+    const float2 m1 = float2(dot(r6, s1), dot(r7, s1));
+    const float3 m2 = float3(dot(r6, p), dot(r7, p), dot(r8, p));
+    const float2 uv = st.xy * rc[5].x + m1 * rc[5].y + m2.xy * rc[5].z;
+    const float q = rc[5].x + rc[5].y + m2.z * rc[5].z;
+    oc0 = c0;
+    oc1 = c1;
+    ot0 = float4(uv, q, 1.0);
+    ot1 = float4(st.xy, 1.0, 0.0);
+    ot2 = clip;
+}

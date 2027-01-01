@@ -1,6 +1,6 @@
 from pathlib import Path
 import subprocess, shutil, hashlib, random
-r=Path('~/smg-ps3/nebula-ps3');w=Path('/mnt/c/Users/<user>/Desktop/Mario galaxy ps3')
+r=Path('~/smg-ps3/nebula-ps3');w=Path('~/Desktop/Mario galaxy ps3')
 # Exercise the exact fixed-point conversion used by the PPU clock.
 rng=random.Random(147)
 for frequency in [1,1000000,79800000,80000000,100000000,1000000000,10000000000]:

@@ -3,6 +3,7 @@
 #include "Game/System/NebulaArena.hpp"
 #include <nebula_cooked_texture.h>
 #include <string.h>
+#include <nebula_module.h>
 
 extern "C" const NebulaHostServices* nebula_host(void);
 
@@ -192,6 +193,7 @@ namespace RenderTexture {
         } else if (pEntry->mId == 0) {
             pEntry->mId = pHost->texture_target(pHost->user);
             pEntry->mTarget = true;
+            nebula_log("[target] %u for image %p (no texture record)\n", pEntry->mId & 0xffu, pImage);
         }
         pEntry->mStale = false;
         return pEntry->mId;

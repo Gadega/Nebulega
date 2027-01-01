@@ -87,6 +87,7 @@ MorphItemObjNeo::MorphItemObjNeo(const char* pName, s32 type) : LiveActor(pName)
 
 void MorphItemObjNeo::init(const TableIter& rIter) {
     MR::initDefaultPos(this, rIter);
+    MR::prefetchMorphBGM(mMorphType);  // its music read ahead: touched, it started reading the store in play (Honeyhive, 40-50 ms)
 
     mSpawnPosition = mPosition;
     mAngle = 0.0f;

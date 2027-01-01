@@ -562,11 +562,20 @@ void NormalMapBase::createGradTexture() {
     RenderTexture::linear(mImagePtr, NEBULA_TEXTURE_LINEAR_LA8, ::cGradTexWidth, ::cGradTexHeight, 1);
 }
 
+#if defined(NEBULA_PS3)
+// The PS3 host may have given the texels' pages back after the texture reached the RSX (opt texpunch): back first.
+extern "C" void smg_bytes_present(const void* p, unsigned n) __attribute__((weak));
+#endif
 void NormalMapBase::swapColorGB(GameTexture* pTexture) {
     const NebulaTexture* pRecord = nebula_texture_record(pTexture->image());
     if (pRecord == nullptr || pRecord->layout != NEBULA_TEXTURE_RGBA8) {
         return;
     }
+#if defined(NEBULA_PS3)
+    if (smg_bytes_present) {
+        smg_bytes_present(pRecord, pRecord->size);
+    }
+#endif
     // The file's own texels stay as they are.
     u8* pCopy = new u8[pRecord->size];
     memcpy(pCopy, pRecord, pRecord->size);

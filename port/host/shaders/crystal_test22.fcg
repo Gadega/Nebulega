@@ -1,0 +1,17 @@
+/* Debug (opt crystaltest 22), each with a read of uv0 (a program reading TEXCOORD1 but not TEXCOORD0 draws nothing, tests 2, 3,
+   14, 19): 21 stage 1 alone (m[0] times HightLight00 by the projected uv1), 22 the projected coordinates' fraction / 4 (blue: z > 0),
+   23 the game's program written by hand. */
+#define MODE 22
+struct Varyings {float4 color : COLOR0;float2 uv0 : TEXCOORD0;float3 uv1 : TEXCOORD1;};
+void main(Varyings i, uniform sampler2D tex0 : TEXUNIT0, uniform sampler2D tex1 : TEXUNIT1, uniform float4 m[1], out float4 outColor : COLOR) {
+ const float2 p=i.uv1.z!=0.0?i.uv1.xy/i.uv1.z:i.uv1.xy;
+ const float d=i.uv0.x*1.0e-5;
+#if MODE == 21
+ outColor=float4(saturate(m[0].rgb*tex2D(tex1,p).rgb+d),i.color.a);
+#elif MODE == 22
+ outColor=float4(float3(frac(p),i.uv1.z>0.0?1.0:0.0)*0.25+d,1.0);
+#else
+ const float3 s0=saturate(tex2D(tex0,i.uv0).rgb*i.color.rgb*4.0);
+ outColor=saturate(float4(s0+m[0].rgb*tex2D(tex1,p).rgb,i.color.a));
+#endif
+}

@@ -11,7 +11,8 @@
 #include "ps3_pad.h"
 #include "ps3_move.h"
 
-DebugState gDbg = {.show_stats = 1, .shake = 3};
+DebugState gDbg = {.shake = 3}; /* the performance overlay starts off (menu: Performance overlay, or opt stats 1) */
+void render_memo_forget(void); /* render_core.c: kept draws are worked out again */
 
 int render_rsx_debug_mode(void);
 int render_rsx_video_next(int which);           /* render_rsx.c: 0 output, 1 internal resolution */
@@ -25,19 +26,23 @@ uint32_t debug_warp_count(void);           /* host.c: the galaxy table */
 uint32_t debug_warp_stars(uint32_t i);
 const char* debug_warp_name(uint32_t i, uint32_t star);
 void debug_warp_go(uint32_t i, uint32_t star);
+void debug_room_go(void);                  /* host.c: the Decomp Room (tools/decomp_room.py) */
+int debug_room_ready(void);
 extern float gVolMaster, gVolMusic, gVolEffects; /* audio.c */
 
 static uint32_t gWarpGalaxy, gWarpStarSel = 1;
 extern int gWrittenOff; /* render_core.c: Nebula's written materials' own stages */
 int gMovieVideoOff; /* movie.c: the movies' pictures decoded (0) or black (1) */
+extern int gCrystalTest, gCrystalVp, gVpCacheOff, gTccTest, gCopyAlphaOne, gPcFix;
 extern int gRefractMode, gProjOnRsx, gNoMips; /* render_rsx.c: how the water's screen-copy reads find their place */
-extern int gRingGpuOff;
-extern int gCullOff;
+extern int gRingGpuOff, gGpuOff;
+extern int gCullOff, gCullMulti, gCullLog;
 extern int gWrittenGpuOff;
 extern int gRsxClipsOff;
 extern int gVectorStoresOff; /* render_rsx.c: vertex writes a float at a time */
 extern int gHybridWorldOff;
 extern int gRawRingOff, gArenaOff; /* render_core.c, render_rsx.c */
+extern int gRawGameOff, gRawGameAll, gDepthClearKeep, gClearFillKeep;
 extern int gDxtOff, gDxtMipsOff, gRawColourOff, gSiteCpuOn, gReportScreen, gSceneAlphaOld, gChannelsOff, gCullMode, gTargetDepthOwn, gDepthRangeOff, gWarmOff, gMeshBudgetOff;
 extern uint32_t gReportCount; /* render_core.c, render_rsx.c: compressed textures (new uploads) */
 extern int gWaterWposOff; /* render_rsx.c */ /* render_core.c: world-row skinned meshes on the CPU */ /* render_core.c: the CPU cuts triangles at the near plane again */ /* render_rsx.c: written materials' vertex stages on the PPU */ /* render_core.c: off-screen meshes drawn too */ /* render_core.c: ring draws' vertex programs on the CPU */
@@ -75,11 +80,11 @@ static void find_step(int step) {
 }
 
 /* ---- the debug menu: categories of rows ---- */
-enum { IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO, IT_STATS, IT_FPS, IT_PACING, IT_WRITTEN, IT_RINGGPU, IT_CULL, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RAWRING, IT_WATERWPOS, IT_ARENA, IT_DXT, IT_DXTMIPS, IT_RAWCOLOUR, IT_SITECPU, IT_SCENEALPHA, IT_CHANNELS, IT_CULL_FACES, IT_TDEPTH, IT_DRANGE, IT_WARM, IT_MESHBUDGET, IT_MOVIEPIC, IT_REFRACT, IT_PROJ, IT_WORLDROWS, IT_MIPS, IT_MODE, IT_3D, IT_2D,
+enum { IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO, IT_ROOM, IT_STATS, IT_FPS, IT_PACING, IT_WRITTEN, IT_RINGGPU, IT_CULL, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RAWRING, IT_WATERWPOS, IT_ARENA, IT_DXT, IT_DXTMIPS, IT_RAWCOLOUR, IT_SITECPU, IT_SCENEALPHA, IT_CHANNELS, IT_CULL_FACES, IT_TDEPTH, IT_DRANGE, IT_WARM, IT_MESHBUDGET, IT_MOVIEPIC, IT_REFRACT, IT_PROJ, IT_WORLDROWS, IT_MIPS, IT_MODE, IT_3D, IT_2D,
        IT_DUMP, IT_SHOT, IT_MEMORY, IT_FIND, IT_REPORT, IT_SHAKE_METER, IT_MOVE_AIM, IT_QUIT };
 typedef struct { const char* name; int items[16]; int count; } DebugCat;
 static const DebugCat kCats[] = {
-    {"Warp", {IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO}, 3},
+    {"Warp", {IT_WARP_GALAXY, IT_WARP_STAR, IT_WARP_GO, IT_ROOM}, 4},
     {"Performance", {IT_STATS, IT_FPS, IT_PACING}, 3},
     {"Graphics", {IT_DXT, IT_DXTMIPS, IT_RAWRING, IT_RAWCOLOUR, IT_WATERWPOS, IT_SITECPU, IT_WRITTENGPU, IT_RSXCLIP, IT_VECSTORE, IT_HYBWORLD, IT_RINGGPU, IT_CULL, IT_WRITTEN, IT_MODE, IT_3D, IT_2D}, 16},
     {"Graphics 2", {IT_CULL_FACES, IT_DRANGE, IT_TDEPTH, IT_WARM, IT_MESHBUDGET, IT_SCENEALPHA, IT_CHANNELS, IT_ARENA, IT_MOVIEPIC, IT_REFRACT, IT_PROJ, IT_MIPS}, 12},
@@ -92,6 +97,7 @@ static int gCat = -1; /* -1: the list of categories */
 int gDebugEnabled;    /* Settings > General > Debug menu */
 
 static void change(int item, int step) {
+    render_memo_forget(); /* a switch may change how a draw is worked out */
     switch (item) {
     case IT_WARP_GALAXY: {
         const uint32_t n = debug_warp_count();
@@ -105,6 +111,7 @@ static void change(int item, int step) {
         break;
     }
     case IT_WARP_GO: if (step > 0) debug_warp_go(gWarpGalaxy, gWarpStarSel), gDbg.menu_open = 0; break;
+    case IT_ROOM: if (step > 0 && debug_room_ready()) debug_room_go(), gDbg.menu_open = 0; break;
     case IT_STATS: gDbg.show_stats ^= 1; break;
     case IT_FPS: gDbg.fps_mode = (gDbg.fps_mode + FPS_MODES + step) % FPS_MODES; break;
     case IT_PACING: gDbg.pacing = (gDbg.pacing + PACING_MODES + step) % PACING_MODES; break;
@@ -145,6 +152,55 @@ static void change(int item, int step) {
     case IT_QUIT: if (step > 0) gDbg.quit = 1; break;
     default: break;
     }
+}
+
+/* The switches by name, for the lab's routes ("opt <name> <value>", host.c lab_command): the same variables the rows
+   above change. New switches go here too, so every one can be A/B-tested in one run. */
+extern int gPartCpu, gPartFreq, gPartCheck, gSnowVecOff, gSnowCheck, gSnowBatchOff; /* render_core.c, render_rsx.c; SnowFloor.cpp */
+int gReduceExact; /* nebula_math.h: the large-angle reduction */
+extern int gL8FastOff, gStageWaitAll, gStageOver, gTexRecycleOff, gVramBottomUp, gDecodeSlow, gGlareDump, gSwizTileOff, gAsyncReadOff, gPeekCacheOff, gTexRegLock, gNativeLum, gLumRemap, gLumCheck, gNativeL8, gWrittenFast, gFetchWordsOff, gFetchCheck, gRenderSample, gDumpBoot, gMeshSpu, gMeshSpuWork, gFetchPrefetchOff, gFetchZeroOff, gSwizRsx, gSwizCheck, gNpotBlit, gNpotCheck, gNpotOrigin, gNpotInX, gNpotInY, gPartialPageOff, gPageCheck, gBgmNames;
+extern int gPartBand, gRawMain, gRawPrefetch, gRawBatch;
+extern int gZClip, gNearClip, gNearClipMax, gNearRatio, gStreamZRaw, gSeaVp, gSeaTest, gRotSign, gBubbleView, gPartRing, gAlphaSkip, gMirrorCull, gMirrorView, gTexPunch, gSkinOff, gMarkFunc, gTexgenScale, gBlockProbe, gZoneOff, gZcullOff, gFxOff, gCopySkipOff, gTexUpdLock, gPartCaseOff, gRgbaMips, gMipStreamOff, gBigHeap, gEnhMips, gRingFast, gShowMesh, gUvProbe, gUvScale, gRowsOff, gLookupOff, gTargetTileOff, gCullAll, gVpTest, gStencilSkipOff, gSmtPrio, gPaletteCpu, gRingFlatOff, gMemoOff, gPlanOff, gRingK, gRingNoStep, gPartSlim, gPartFix, gWcamFast, gTakeSwap; /* render_rsx.c, render_core.c */
+extern int gBloomOff, gBloomStage, gBloomWii, gBloomClear, gBloomSum, gBloomHalves, gBloomArena; /* render_rsx.c */
+extern int gRaysOff, gRaysCheck, gShadowGravOff, gLightKeepOff, gRaysAlone, gRayKeepOff; /* ray_async.c */
+extern int gEncOn; /* render_rsx.c: kept draws encoded by an SPU */
+extern int gBusPpu; /* audio.c: the bus stage on the PPU */
+extern int gRowsPpu; /* render_core.c: the frame's matrix rows made on the PPU */
+extern int gSkinKeepOff; /* render_core.c */
+extern int gBowlRsx, gPartTestGen; /* render_rsx.c */
+extern int gDxtSpu, gDxtCheck, gDxtVec, gGpuDrawsAll;
+int nebula_ps3_plant_draws; /* WaterPlant.cpp: opt plantdraws 1, a draw a plant (the original) */
+int nebula_ps3_snow_draws; /* MarineSnow.cpp: opt snowdraws 0 one draw in all, 2 a draw a cell, 1 a draw a flake (the original) */ /* spu_jobs.c, render_core.c */
+extern int gPrioMode; /* host.c: the render thread's priority (render_priority_step) */
+extern int gPoseOff; /* pose_async.c: clips sampled ahead by an SPU */
+extern int gShadowClipOff, gStencilBoxOff, gCopyCullKeep, gBloomBoxOff, gBloomClearBox; /* game: MarioShadow.cpp, the shadow polygons whole */
+extern int gSessionProbeDump, gSessionProbe[2], gSessionShotEvery, gSessionShotMax, gSessionShot[2], gSessionAnims, gSessionShotAnim, gSessionShotFrom, gSessionProbeAnim, gSessionProbeSkip[2];
+extern int gSessionSteps, gSessionFirst, gSessionLast, gSessionHud, gMixDouble, gPoseLateOwn; /* session.c: a play session's schedule and overlay */
+static const struct { const char* name; int* v; } kOpts[] = {
+    {"sessionsteps", &gSessionSteps}, {"sessionfirst", &gSessionFirst}, {"sessionlast", &gSessionLast}, {"sessionhud", &gSessionHud}, {"mixdouble", &gMixDouble}, {"poselateown", &gPoseLateOwn}, {"sessionprobe", &gSessionProbe[0]}, {"sessionprobe2", &gSessionProbe[1]}, {"probedump", &gSessionProbeDump}, {"sessionshot", &gSessionShot[0]}, {"sessionshot2", &gSessionShot[1]}, {"sessionshotevery", &gSessionShotEvery}, {"sessionshotmax", &gSessionShotMax}, {"sessionshotfrom", &gSessionShotFrom}, {"sessionanims", &gSessionAnims}, {"sessionshotanim", &gSessionShotAnim}, {"sessionprobeanim", &gSessionProbeAnim}, {"sessionprobeskip", &gSessionProbeSkip[0]}, {"sessionprobe2skip", &gSessionProbeSkip[1]},
+    {"shadowclipoff", &gShadowClipOff}, {"stencilboxoff", &gStencilBoxOff}, {"copycullkeep", &gCopyCullKeep}, {"bloomboxoff", &gBloomBoxOff}, {"bloomclearbox", &gBloomClearBox},
+    {"written", &gWrittenOff}, {"moviepic", &gMovieVideoOff}, {"refract", &gRefractMode}, {"crystaltest", &gCrystalTest}, {"crystalvp", &gCrystalVp}, {"tcc", &gTccTest}, {"copyalpha", &gCopyAlphaOne}, {"pcfix", &gPcFix}, {"vpcacheoff", &gVpCacheOff}, {"projrsx", &gProjOnRsx},
+    {"nomips", &gNoMips}, {"ringgpuoff", &gRingGpuOff}, {"gpuoff", &gGpuOff}, {"culloff", &gCullOff}, {"cullmulti", &gCullMulti}, {"culllog", &gCullLog}, {"writtengpuoff", &gWrittenGpuOff},
+    {"rsxclipsoff", &gRsxClipsOff}, {"vecstoresoff", &gVectorStoresOff}, {"hybworldoff", &gHybridWorldOff},
+    {"rawringoff", &gRawRingOff}, {"rawgameoff", &gRawGameOff}, {"rawgameall", &gRawGameAll}, {"depthclearkeep", &gDepthClearKeep}, {"clearfillkeep", &gClearFillKeep}, {"arenaoff", &gArenaOff}, {"dxtoff", &gDxtOff}, {"dxtmipsoff", &gDxtMipsOff},
+    {"rawcolouroff", &gRawColourOff}, {"sitecpu", &gSiteCpuOn}, {"scenealphaold", &gSceneAlphaOld},
+    {"channelsoff", &gChannelsOff}, {"cullmode", &gCullMode}, {"tdepthown", &gTargetDepthOwn},
+    {"drangeoff", &gDepthRangeOff}, {"warmoff", &gWarmOff}, {"meshbudgetoff", &gMeshBudgetOff},
+    {"waterwposoff", &gWaterWposOff}, {"partband", &gPartBand}, {"rawmain", &gRawMain}, {"rawprefetch", &gRawPrefetch}, {"rawbatch", &gRawBatch}, {"texpunch", &gTexPunch}, {"zculloff", &gZcullOff}, {"fxoff", &gFxOff}, {"texupdlock", &gTexUpdLock}, {"partcaseoff", &gPartCaseOff}, {"partcpu", &gPartCpu}, {"partfreq", &gPartFreq}, {"partcheck", &gPartCheck}, {"snowvecoff", &gSnowVecOff}, {"snowcheck", &gSnowCheck}, {"snowbatchoff", &gSnowBatchOff}, {"reduceexact", &gReduceExact}, {"rgbamips", &gRgbaMips}, {"mipstreamoff", &gMipStreamOff}, {"bigheap", &gBigHeap}, {"enhmips", &gEnhMips}, {"ringfast", &gRingFast}, {"ringk", &gRingK}, {"ringnostep", &gRingNoStep}, {"partslim", &gPartSlim}, {"partfix", &gPartFix}, {"wcamfast", &gWcamFast}, {"takeswap", &gTakeSwap}, {"showmesh", &gShowMesh}, {"uvprobe", &gUvProbe}, {"uvscale", &gUvScale}, {"zoneoff", &gZoneOff}, {"blockprobe", &gBlockProbe}, {"texgenscale", &gTexgenScale}, {"markfunc", &gMarkFunc}, {"skinoff", &gSkinOff}, {"l8fastoff", &gL8FastOff}, {"stagewaitall", &gStageWaitAll}, {"stageover", &gStageOver}, {"texrecycleoff", &gTexRecycleOff}, {"vrambottomup", &gVramBottomUp}, {"decodeslow", &gDecodeSlow}, {"glaredump", &gGlareDump}, {"swiztileoff", &gSwizTileOff}, {"asyncreadoff", &gAsyncReadOff}, {"partialpageoff", &gPartialPageOff}, {"pagecheck", &gPageCheck}, {"bgmnames", &gBgmNames}, {"peekcacheoff", &gPeekCacheOff}, {"texreglock", &gTexRegLock}, {"npotblit", &gNpotBlit}, {"nativelum", &gNativeLum}, {"lumremap", &gLumRemap}, {"lumcheck", &gLumCheck}, {"nativel8", &gNativeL8}, {"writtenfast", &gWrittenFast}, {"fetchwordsoff", &gFetchWordsOff}, {"fetchcheck", &gFetchCheck}, {"rendersample", &gRenderSample}, {"dumpboot", &gDumpBoot}, {"meshspu", &gMeshSpu}, {"meshspuwork", &gMeshSpuWork}, {"fetchprefetchoff", &gFetchPrefetchOff}, {"fetchzerooff", &gFetchZeroOff}, {"swizrsx", &gSwizRsx}, {"swizcheck", &gSwizCheck}, {"npotcheck", &gNpotCheck}, {"npotorigin", &gNpotOrigin}, {"npotinx", &gNpotInX}, {"npotiny", &gNpotInY}, {"rowsoff", &gRowsOff}, {"lookupoff", &gLookupOff}, {"targettileoff", &gTargetTileOff}, {"cullall", &gCullAll}, {"vptest", &gVpTest}, {"stencilskipoff", &gStencilSkipOff}, {"smtprio", &gSmtPrio}, {"palettecpu", &gPaletteCpu}, {"ringflatoff", &gRingFlatOff}, {"partring", &gPartRing}, {"mirrorcull", &gMirrorCull}, {"alphaskip", &gAlphaSkip}, {"mirrorview", &gMirrorView}, {"bubbleview", &gBubbleView}, {"rotsign", &gRotSign}, {"seatest", &gSeaTest}, {"nearclip", &gNearClip}, {"nearclipmax", &gNearClipMax}, {"nearratio", &gNearRatio}, {"streamzraw", &gStreamZRaw}, {"seavp", &gSeaVp}, {"zclip", &gZClip}, {"memooff", &gMemoOff}, {"planoff", &gPlanOff}, {"raysoff", &gRaysOff}, {"bloomoff", &gBloomOff}, {"bloomstage", &gBloomStage}, {"bloomwii", &gBloomWii}, {"bloomclear", &gBloomClear}, {"bloomhalves", &gBloomHalves}, {"bloomarena", &gBloomArena}, {"bloomsum", &gBloomSum}, {"raykeepoff", &gRayKeepOff}, {"bowlrsx", &gBowlRsx}, {"parttestgen", &gPartTestGen}, {"dxtspu", &gDxtSpu}, {"dxtcheck", &gDxtCheck}, {"dxtvec", &gDxtVec}, {"snowdraws", &nebula_ps3_snow_draws}, {"plantdraws", &nebula_ps3_plant_draws}, {"gpudrawsall", &gGpuDrawsAll}, {"skinkeepoff", &gSkinKeepOff}, {"rowsppu", &gRowsPpu}, {"busppu", &gBusPpu}, {"prio", &gPrioMode}, {"raysalone", &gRaysAlone}, {"lightkeepoff", &gLightKeepOff}, {"shadowgravoff", &gShadowGravOff}, {"poseoff", &gPoseOff}, {"enc", &gEncOn}, {"rayscheck", &gRaysCheck}, {"copyskipoff", &gCopySkipOff}, {"hide3d", &gDbg.hide_3d}, {"hide2d", &gDbg.hide_2d}, {"stats", &gDbg.show_stats},
+};
+int debug_opt(const char* name, int value, int set) {
+    for (unsigned k = 0; k < sizeof(kOpts) / sizeof(kOpts[0]); k++)
+        if (!strcmp(name, kOpts[k].name)) {
+            if (set) *kOpts[k].v = value, render_memo_forget(); /* kept draws were worked out under the old switches */
+            return *kOpts[k].v;
+        }
+    return -1;
+}
+void debug_opt_list(char* out, unsigned size) {
+    unsigned at = 0;
+    out[0] = 0;
+    for (unsigned k = 0; k < sizeof(kOpts) / sizeof(kOpts[0]) && at + 40 < size; k++)
+        at += (unsigned)snprintf(out + at, size - at, "%s%s=%d", k ? " " : "", kOpts[k].name, *kOpts[k].v);
 }
 
 static void settings_load(void);
@@ -214,6 +270,10 @@ int debug_lines(char (*out)[64], int max, int* highlight) {
     int n = 0;
     *highlight = -1;
 #define LINE(...) (n < max ? snprintf(out[n++], 64, __VA_ARGS__) : 0)
+    {
+        int session_lines(char (*out)[64], int max); /* session.c: a play session's galaxy, time left, countdowns */
+        n += session_lines(out, max);
+    }
     if (gDbg.show_stats || gDbg.menu_open) {
         LINE("%.1f fps shown  (game %.1f steps/s)", gDbg.shown_ms > 0.0f ? 1000.0f / gDbg.shown_ms : 0.0f, gDbg.fps);
         LINE("frame %.1f ms  (game %.1f, render %.1f)", gDbg.frame_ms, gDbg.game_ms, gDbg.render_ms);
@@ -236,6 +296,7 @@ int debug_lines(char (*out)[64], int max, int* highlight) {
                 case IT_WARP_GALAXY: LINE("Galaxy  < %s >", debug_warp_name(gWarpGalaxy, 0)); break;
                 case IT_WARP_STAR: LINE("Star    < %u of %u: %.36s >", gWarpStarSel, debug_warp_stars(gWarpGalaxy), debug_warp_name(gWarpGalaxy, gWarpStarSel)); break;
                 case IT_WARP_GO: LINE("Warp now!"); break;
+                case IT_ROOM: LINE("%s", debug_room_ready() ? "Decomp Room (test objects)" : "Decomp Room: not for this game.pak"); break;
                 case IT_STATS: LINE("Stats overlay      %s", gDbg.show_stats ? "on" : "off"); break;
                 case IT_FPS: LINE("Frame rate         < %s >", gDbg.fps_mode == FPS_30 ? "30 (half rate)" : gDbg.fps_mode == FPS_60_NO_VSYNC ? "60, no vsync" : gDbg.fps_mode == FPS_UNCAPPED ? "uncapped (fast)" : "60 (vsync)"); break;
                 case IT_PACING: { static const char* const k[PACING_MODES] = {"game 60, skip late", "game 60, drop late", "locked (old)"};
@@ -336,7 +397,7 @@ static void shake_apply(void) { gDbg.shake = gShakeOn ? gShakeSens : 0; }
 static void settings_save(void) {
     FILE* f = fopen(SETTINGS_CFG, "wb");
     if (!f) return;
-    fprintf(f, "master=%d\nmusic=%d\neffects=%d\ndebug=%d\nshake=%d\nsens=%d\nrumble=%d\nfps=%d\nstats=%d\nlstick=%d\nrstick=%d\n", gVol[0], gVol[1],
+    fprintf(f, "master=%d\nmusic=%d\neffects=%d\ndebug=%d\nshake=%d\nsens=%d\nrumble=%d\nfps=%d\noverlay=%d\nlstick=%d\nrstick=%d\n", gVol[0], gVol[1],
             gVol[2], gDebugEnabled, gShakeOn, gShakeSens, !gRumbleOff, gDbg.fps_mode, gDbg.show_stats, gStickSens[0], gStickSens[1]);
     fclose(f);
 }
@@ -360,7 +421,7 @@ static void settings_load(void) {
             else if (!strcmp(line, "sens")) gShakeSens = v;
             else if (!strcmp(line, "rumble")) gRumbleOff = v == 0;
             else if (!strcmp(line, "fps")) gDbg.fps_mode = v;
-            else if (!strcmp(line, "stats")) gDbg.show_stats = v != 0;
+            else if (!strcmp(line, "overlay")) gDbg.show_stats /* saved as "stats" before 0.3.0, when it started on: that one is ignored */ = v != 0;
             else if (!strcmp(line, "lstick")) gStickSens[0] = v;
             else if (!strcmp(line, "rstick")) gStickSens[1] = v;
         }
@@ -526,15 +587,13 @@ static const char* set_row(int id, char* value, uint32_t* flags, const char** he
         return "PS Move mode";
     case R_OUT: {
         const int v = gSet.pendOut >= 0 ? gSet.pendOut : render_rsx_video_next(0);
-        sprintf(value, "%s%s%s", kOut[v % 3], v % 3 == 2 ? " (experimental)" : "", gSet.pendOut >= 0 ? "  *" : "");
-        if (v % 3 == 2) *flags |= NEBULA_SETTINGS_ROW_SHARED; /* shown red: 1080p is not stable yet */
-        *help = "The picture sent to the TV. Press Triangle to apply. 1080p is experimental (video memory runs short).";
+        sprintf(value, "%s%s", kOut[v % 3], gSet.pendOut >= 0 ? "  *" : ""); /* 1080p no longer marked experimental (0.3.0: proven on hardware) */
+        *help = "The picture sent to the TV. Press Triangle to apply.";
         return "Output resolution";
     }
     case R_INT: {
         const int v = gSet.pendInt >= 0 ? gSet.pendInt : render_rsx_video_next(1);
-        sprintf(value, "%s%s%s", kInt[v % 6], v % 6 == 5 ? " (experimental)" : "", gSet.pendInt >= 0 ? "  *" : "");
-        if (v % 6 == 5) *flags |= NEBULA_SETTINGS_ROW_SHARED; /* shown red */
+        sprintf(value, "%s%s", kInt[v % 6], gSet.pendInt >= 0 ? "  *" : "");
         *help = "The size the game is drawn at, then scaled to the output. Lower is faster. Press Triangle to apply.";
         return "Internal resolution";
     }

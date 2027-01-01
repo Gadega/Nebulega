@@ -1,0 +1,22 @@
+// Particle corners the game wrote into the ring (ParticleDraw stripes, lines, points: VertexCorner and VertexCornerExtras)
+// placed by the RSX, as render_core.c shade_vertex places them on the PPU for NEBULA_SHADER_PARTICLE: the corner where it
+// is now (POSITION; the place a game frame ago rides in the normal and is not read), colour 0 prm, colour 1 env,
+// coordinate 0 with coordinate 2's x as its projection's q (zero when the layout has no coordinate 2), coordinate 1.
+// rc[18..20] the draw's matrix (render_core.c's raw ring route), rc[0..3] the projection, rc[4] the screen place.
+// Outputs as render_rsx.c kParticle lays them out (particle_rsx.vcg's): COLOR0 prm, COLOR1 env, TEXCOORD0 uv0,
+// TEXCOORD1 uv1, TEXCOORD2 the clip position (the fog's depth).
+uniform float4 rc[24];
+void main(float3 pos : POSITION, float4 c0 : COLOR0, float4 c1 : COLOR1,
+          float2 t0 : TEXCOORD0, float2 t1 : TEXCOORD1, float2 t2 : TEXCOORD2,
+          out float4 oPosition : POSITION, out float4 oc0 : COLOR0, out float4 oc1 : COLOR1,
+          out float4 ot0 : TEXCOORD0, out float4 ot1 : TEXCOORD1, out float4 ot2 : TEXCOORD2) {
+    const float4 p = float4(pos, 1.0);
+    const float4 eye = float4(dot(rc[18], p), dot(rc[19], p), dot(rc[20], p), 1.0);
+    const float4 clip = float4(dot(rc[0], eye), dot(rc[1], eye), dot(rc[2], eye), dot(rc[3], eye));
+    oPosition = float4(rc[4].x * clip.x + rc[4].z * clip.w, rc[4].y * clip.y + rc[4].w * clip.w, clip.w - 2.0 * clip.z, clip.w);
+    oc0 = c0;
+    oc1 = c1;
+    ot0 = float4(t0, t2.x, 1.0);
+    ot1 = float4(t1, 1.0, 0.0);
+    ot2 = clip;
+}

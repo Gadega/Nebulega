@@ -27,6 +27,10 @@ NEBULA_TUNABLE_NAMED(f32, cNum_draw_f12, "draw.f12", 242.0f);
 NEBULA_TUNABLE_NAMED(f32, cNum_draw_f13, "draw.f13", 255.0f);
 NEBULA_TUNABLE_NAMED(f32, cNum_draw_f14, "draw.f14", 3.0f);
 
+#ifdef NEBULA_PS3
+extern "C++" int nebula_ps3_snow_draws __attribute__((weak));
+#endif
+
 namespace {
     // The cell's opacity is the draw's constant (flakes.constants[1]), not a vertex colour.
     void sendFlake(VertexPCT*& rVtx, const Vec3f& rPoint, f32 s, f32 t) {
@@ -125,6 +129,14 @@ void MarineSnow::draw(const Vec3f& rPosition, const Vec3f& rUp, f32 surfaceDista
     flakes.setDepth(true, NEBULA_COMPARE_LEQUAL, false);
     flakes.setTexture(0, mTexture);
 
+#ifdef NEBULA_PS3
+    /* opt snowdraws 0 (the default): every cell's flakes in one draw, in the cells' order (the same blending), placed in
+       the world (the cell's origin added) and faded by their vertex alpha (tex_vertex_alpha: the texture's alpha times
+       the vertex alpha times constant 1, here 1: the same product as the cell's constant). */
+    struct SnowCell { Vec3f origin; u16 first, last; u8 alpha, stride; };
+    static SnowCell cells[512];
+    u32 cellCount = 0;
+#endif
     for (s32 i = -4; i < 4; i++) {
         for (s32 j = -4; j < 4; j++) {
             for (s32 k = -4; k < 4; k++) {
@@ -165,6 +177,16 @@ void MarineSnow::draw(const Vec3f& rPosition, const Vec3f& rUp, f32 surfaceDista
                     continue;
                 }
 
+#ifdef NEBULA_PS3
+                if (!(&nebula_ps3_snow_draws && nebula_ps3_snow_draws)) {
+                    if (cellCount < 512) {
+                        SnowCell& c = cells[cellCount++];
+                        c.origin = cellOrigin, c.alpha = static_cast< u8 >(alpha > 255 ? 255 : alpha), c.stride = static_cast< u8 >(particleStride);
+                        c.first = opacity > cNum_draw_f14 ? start : 0, c.last = opacity > cNum_draw_f14 ? end : pointCount;
+                    }
+                    continue;
+                }
+#endif
                 Frame::setObject(callerSlot, ::cellObject(cellX + i, cellY + j, cellZ + k));
                 flakes.constants[1] = static_cast< f32 >(alpha) / cNum_draw_f13;
                 TypedDraw site(flakes, MR::tmpMtxTrans(cellOrigin), MR::getCameraViewMtx());
@@ -180,6 +202,23 @@ void MarineSnow::draw(const Vec3f& rPosition, const Vec3f& rUp, f32 surfaceDista
                     lastParticle = pointCount;
                 }
 
+#ifdef NEBULA_PS3
+                /* One draw a cell, all its flakes (2026-12-29: a draw a flake made 3000-5000 one-quad draws a frame under
+                   water, Bigmouth's RSX frame 60 ms in their setup; the parts only serve generated frames, which the PS3
+                   does not make). opt snowdraws 2: this, a draw a cell; 1: a draw a flake (the original); 0: one draw in all (below). */
+                if (&nebula_ps3_snow_draws && nebula_ps3_snow_draws == 2 && firstParticle < lastParticle) {
+                    const u32 flakes = (lastParticle - firstParticle + particleStride - 1) / particleStride;
+                    site.setPart(firstParticle);
+                    VertexPCT* vtx = site.vertices< VertexPCT >(NEBULA_PRIMITIVE_QUADS, flakes * 4);
+                    for (u16 point = firstParticle; point < lastParticle; point += particleStride) {
+                        sendFlake(vtx, mParticlePositions[point] - diagonalDown, 0.0f, 0.0f);
+                        sendFlake(vtx, mParticlePositions[point] + diagonalUp, 1.0f, 0.0f);
+                        sendFlake(vtx, mParticlePositions[point] + diagonalDown, 1.0f, 1.0f);
+                        sendFlake(vtx, mParticlePositions[point] - diagonalUp, 0.0f, 1.0f);
+                    }
+                    continue;
+                }
+#endif
                 for (u16 point = firstParticle; point < lastParticle; point += particleStride) {
                     // A flake keeps its number when the cell's stride (its distance from the player) changes.
                     site.setPart(point);
@@ -198,6 +237,31 @@ void MarineSnow::draw(const Vec3f& rPosition, const Vec3f& rUp, f32 surfaceDista
         }
     }
 
+#ifdef NEBULA_PS3
+    if (cellCount) {
+        u32 total = 0;
+        for (u32 c = 0; c < cellCount; c++) total += cells[c].last > cells[c].first ? (cells[c].last - cells[c].first + cells[c].stride - 1) / cells[c].stride : 0;
+        if (total) {
+            Frame::setObject(callerSlot, ::cellObject(cellX, cellY, cellZ));
+            flakes.constants[1] = 1.0f;
+            TypedDraw site(flakes, MR::tmpMtxTrans(Vec3f(0.0f, 0.0f, 0.0f)), MR::getCameraViewMtx());
+            site.setPart(0);
+            VertexPCT* vtx = site.vertices< VertexPCT >(NEBULA_PRIMITIVE_QUADS, total * 4);
+            for (u32 c = 0; c < cellCount; c++) {
+                const SnowCell& cell = cells[c];
+                const Rgba8 colour(255, 255, 255, cell.alpha);
+                for (u32 point = cell.first; point < cell.last; point += cell.stride) {
+                    const Vec3f p = cell.origin + mParticlePositions[point];
+                    const Vec3f a = p - diagonalDown, b = p + diagonalUp, d = p + diagonalDown, e = p - diagonalUp;
+                    *vtx++ = {a.x, a.y, a.z, colour, 0.0f, 0.0f};
+                    *vtx++ = {b.x, b.y, b.z, colour, 1.0f, 0.0f};
+                    *vtx++ = {d.x, d.y, d.z, colour, 1.0f, 1.0f};
+                    *vtx++ = {e.x, e.y, e.z, colour, 0.0f, 1.0f};
+                }
+            }
+        }
+    }
+#endif
     Frame::setObject(callerSlot, callerGeneration);
     Frame::setPart(callerPart);
 }

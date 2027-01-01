@@ -93,8 +93,29 @@ typedef struct MixJob {
     uint32_t entry_size;  /* sizeof(MixEntry) as the PPU lays it out: the SPU checks its own */
     uint32_t status;      /* out: 1 done, 2 layouts differ */
     uint32_t unresolved;  /* out */
-    uint32_t pad[24];
+    uint64_t fx;          /* MixFx: the bus stage is done on the SPU too and the frame's samples written (0: the buses go back) */
+    uint32_t pad[22];
 } __attribute__((aligned(128))) MixJob;
+
+/* The bus stage on the mixer SPU (audio.c audio_voices_mix did it on the PPU 400 times a second: the effect lines' delays
+   and filters, the surround fold, the sends; 144 us a subframe, 58 ms of every second of the PPU, 2026-12-19). The SPU
+   keeps the filters' histories, the fold and send delays and each line's place in its delay; the lines' delay memory
+   stays in main memory (a subframe's window read before and written after). */
+typedef struct MixFxLine {
+    uint32_t on, filter, bus_a, bus_b;
+    float volume_a, volume_b;
+    uint32_t reach, epoch;  /* epoch: changes when the line's delay memory was made anew (the SPU starts over) */
+    uint32_t length, pad;   /* the delay's floats: a multiple of MIX_N */
+    uint64_t delay;         /* 16-byte aligned */
+    float fir[16];
+} MixFxLine; /* 112 bytes */
+typedef struct MixFx {
+    float gain;
+    uint32_t pad0;
+    uint64_t out;           /* 2 * MIX_N floats (left, right), 16-byte aligned */
+    MixFxLine line[4];
+    uint32_t pad[12];
+} __attribute__((aligned(128))) MixFx; /* 512 bytes */
 
 /* The renderer (mix_voice.c): mix_init once; mix_render adds each entry's voice into buses[bus][i] (bus 0 unused). */
 void mix_init(void);

@@ -468,7 +468,28 @@ static inline f32 NebulaSqrt(f32 value) {
 
 /* Reduces every finite binary32 angle without a C runtime call. The 192-bit
    reciprocal leaves more than 40 guard bits even at the largest exponent. */
+#if defined(NEBULA_PS3)
+/* opt reduceexact 1 (host debug.c): every large angle through the exact bit loop below. */
+extern int gReduceExact;
+#endif
 static inline f32 NebulaReduceLargeAngle(f32 radians, s32* quadrant) {
+#if defined(NEBULA_PS3)
+    /* Below 2^20 in doubles: k the nearest quarter turn (the magic constant rounds x * 2/pi, taken exactly by the fused
+       multiply-add, to an integer), then x - k * pi/2 with pi/2 as two doubles. The first step is exact (x - k * hi is a
+       multiple of 2^-52 under 1); the second rounds once. Checked against the loop below for every float from 128 to
+       2^20 of both signs: the same quarter always, the same reduced angle for all but +-52516.43, one unit in the last
+       place nearer the true value. A wave clock that only counts down (OceanSphere) lives here after 21 seconds. */
+    if (!gReduceExact && radians > -1048576.0f && radians < 1048576.0f) {
+        const double x = radians;
+        const double km = __builtin_fma(x, 0.63661977236758134308, 6755399441055744.0);
+        const double k = km - 6755399441055744.0;
+        double r = __builtin_fma(-k, 1.57079632679489655800e+00, x);
+        r = __builtin_fma(-k, 6.12323399573676603587e-17, r);
+        union { double d; u64 u; } kb = {km};
+        *quadrant = (s32)(u32)kb.u;
+        return (f32)r;
+    }
+#endif
     union { f32 f; u32 u; } bits = {radians};
     const u32 exponent = (bits.u >> 23) & 255u;
     if (exponent == 255u) { *quadrant = 0; return 0.0f; }

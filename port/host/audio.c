@@ -117,9 +117,9 @@ static void swap_ranges_load(void) {
 static const float kUnit = 32767.0f / 32768.0f;
 
 /* What the sound threads are doing, and since when (microseconds; audio_debug, the watchdog's report). */
-static volatile const char* gOutState = "not started";
+volatile const char* gOutState = "not started"; /* render_rsx.c's sampler reads both */
 static volatile uint64_t gOutSince;
-static volatile const char* gLoadState = "not started";
+volatile const char* gLoadState = "not started";
 static volatile uint64_t gLoadSince;
 static volatile uint32_t gTicks;
 static const char* volatile gGameAudioStage = "not entered";
@@ -303,6 +303,55 @@ static uint64_t slot_ea(int s) { return (uint64_t)(uintptr_t)(gPool + (size_t)s 
 
 const void* audio_virtual_file(int32_t file) { return (const void*)(uintptr_t)(MIX_VBASE + ((uint64_t)(uint32_t)file << 32)); }
 
+/* Stream headers kept (2026-12-29): a stream's start read its header from the disk, 4 bytes on the game thread
+   (StreamSound::prepareStream) and 32 for the player (StreamPlayer::prepare), each a seek behind the sound loader's
+   reads: 33 ms of the game thread when Honeyhive's music started (lab147 [sprof]). A thread started with the store
+   (smg_stream_headers_warm) reads the first PEEK_BYTES of every .ast once; a peek inside them is a copy. Only that thread
+   adds entries (each written before the count grows); a peek it has not reached yet reads the disk as before.
+   opt peekcacheoff 1: every peek from the disk. */
+#define PEEK_BYTES 32u
+#define PEEK_MAX 1024u
+typedef struct PeekEntry { int32_t file; uint8_t bytes[PEEK_BYTES]; } PeekEntry;
+static PeekEntry gPeek[PEEK_MAX];
+static volatile uint32_t gPeekCount;
+static uint32_t gPeekHits, gPeekMisses;
+int gPeekCacheOff;
+static const uint8_t* peek_find(int32_t file) {
+    const uint32_t n = gPeekCount;
+    __sync_synchronize();
+    for (uint32_t i = 0; i < n; i++)
+        if (gPeek[i].file == file) return gPeek[i].bytes;
+    return NULL;
+}
+static void peek_warm_main(void* arg) {
+    (void)arg;
+    const uint32_t n = smg_store_count();
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < n && gPeekCount < PEEK_MAX; i++) {
+        const char* nm = smg_store_name((int32_t)i);
+        const size_t len = strlen(nm);
+        if (len <= 4 || strcmp(nm + len - 4, ".ast") != 0) continue;
+        uint64_t position, total;
+        if (!smg_store_extent((int32_t)i, &position, &total) || total < PEEK_BYTES) continue;
+        PeekEntry* e = &gPeek[gPeekCount];
+        e->file = (int32_t)i;
+        if (!smg_sound_read(position, e->bytes, PEEK_BYTES)) continue;
+        __sync_synchronize();
+        gPeekCount++;
+        kept++;
+    }
+    smg_log("[audio] %u stream headers kept (peeks no longer read the disk)\n", kept);
+#if defined(__PPU__)
+    sysThreadExit(0);
+#endif
+}
+void smg_stream_headers_warm(void) {
+#if defined(__PPU__)
+    static sys_ppu_thread_t t;
+    sysThreadCreate(&t, peek_warm_main, NULL, 1500, 64 * 1024, 0, (char*)"smg-peekwarm");
+#endif
+}
+
 /* The game's reads of a sound file's header (StreamPlayer, StreamSound). */
 void nebula_ps3_sound_peek(const void* data, void* dst, uint32_t size) {
     const uint64_t va = (uint64_t)(uintptr_t)data;
@@ -312,6 +361,15 @@ void nebula_ps3_sound_peek(const void* data, void* dst, uint32_t size) {
     }
     uint64_t position, total;
     const uint32_t file = (uint32_t)((va - MIX_VBASE) >> 32), at = (uint32_t)va;
+    if (!gPeekCacheOff && at + size <= PEEK_BYTES) {
+        const uint8_t* kept = peek_find((int32_t)file);
+        if (kept) {
+            memcpy(dst, kept + at, size);
+            gPeekHits++;
+            return;
+        }
+        gPeekMisses++;
+    }
     memset(dst, 0, size);
     if (smg_store_extent((int32_t)file, &position, &total) && at < total) {
         if (size > total - at) size = (uint32_t)(total - at);
@@ -437,6 +495,9 @@ static void unstage(const MixEntry* e, NebulaVoice* v) {
 #if defined(__PPU__)
 #define SPU_PORT 13
 static sysSpuImage gImage;
+static uint64_t gProduceNs, gSpuAllNs, gProduceSince; /* the output thread awake; of that, waiting for the mixer SPU */
+static uint32_t gProduceWakes;
+int gMixSpuLimit = 1; /* SPUs the mixer asks for (spu_jobs.c counts them out of the pool) */
 static sys_spu_thread_t gSpuThread[MIX_SPUS];
 static int gSpuThreads;
 static sys_spu_group_t gSpuGroup;
@@ -460,7 +521,9 @@ static int spu_start(void) {
     if ((r = sysSpuImageImport(&gImage, smg_mixer_spu, 0)) != 0) return spu_fail("image import", r);
     if ((r = sysEventQueueCreate(&gSpuQueue, &queueAttr, SYS_EVENT_QUEUE_KEY_LOCAL, 4 * MIX_SPUS)) != 0) return spu_fail("event queue", r);
     /* The voices split across MIX_SPUS SPUs (one group, all running at once); fewer when lv2 refuses a group that big. */
-    for (int n = MIX_SPUS; n >= 1; n--) {
+    /* One SPU by default since 2026-12-19 (the other went to the shadow rays, ray_async.c); USRDIR/mix2 gives it both. */
+    { FILE* two = fopen("/dev_hdd0/game/SMGP00001/USRDIR/mix2", "rb"); if (two) fclose(two), gMixSpuLimit = MIX_SPUS; }
+    for (int n = gMixSpuLimit; n >= 1; n--) {
         memset(&groupAttr, 0, sizeof(groupAttr));
         groupAttr.nsize = sizeof(groupName);
         groupAttr.name = groupName;
@@ -490,7 +553,10 @@ static int spu_start(void) {
 /* One subframe on the SPUs: the playing voices split in even shares, one to each mixer SPU, each into its own buses,
    added here; 0 when they did not answer (the PPU mixes from then on). The same mix as one SPU's, sooner: a voice's
    reads wait on memory, so the SPUs' waits overlap. */
-static int spu_run(uint32_t count) {
+int gMixDouble; /* opt mixdouble 1: the SPU resampler's positions in double precision again (before 2026-12-29) */
+static uint64_t gSpuStage[8]; /* the SPU's own stage times, summed (mixer_spu.c: decrementer ticks, 79.8 MHz) */
+static uint32_t gSpuStageMax;
+static int spu_run(uint32_t count, MixFx* fx) {
     sys_event_t event;
     const uint64_t t0 = smg_now_ns();
     uint32_t parts = (count + 3u) / 4u; /* at least four voices a share */
@@ -504,7 +570,9 @@ static int spu_run(uint32_t count) {
         j->entries = (uint64_t)(uintptr_t)(gStage + at);
         j->buses = (uint64_t)(uintptr_t)(parts == 1 ? gSpuBuses : gPartBuses[i]);
         j->count = take;
+        j->fx = parts == 1 ? (uint64_t)(uintptr_t)fx : 0;
         j->entry_size = sizeof(MixEntry);
+        j->pad[8] = gMixDouble ? 1u : 0u; /* opt mixdouble: the old resampler */
         at += take;
     }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -526,8 +594,12 @@ static int spu_run(uint32_t count) {
             for (uint32_t k = 0; k < MIX_BUSES * MIX_N; k++) dst[k] += b[k];
         }
     }
+    for (uint32_t i = 0; i < parts; i++) {
+        for (int k = 0; k < 8; k++) gSpuStage[k] += gJob[i].pad[k];
+        if (gJob[i].pad[6] > gSpuStageMax) gSpuStageMax = gJob[i].pad[6];
+    }
     const uint64_t spent = smg_now_ns() - t0;
-    gSpuNs += spent, gSpuRuns++;
+    gSpuNs += spent, gSpuRuns++, gSpuAllNs += spent;
     if (spent > gSpuMaxNs) gSpuMaxNs = spent;
     return 1;
 }
@@ -554,6 +626,7 @@ static void delay_process(Delay* d, const float* in, float* out, uint32_t n) {
 }
 
 typedef struct Effect {
+    uint32_t epoch; /* counts the times the delay memory was made anew (the mixer SPU starts the line over) */
     uint32_t generation, subframes, valid;
     float* delay;
     uint32_t length, position;
@@ -571,12 +644,53 @@ static float gBus[MIX_BUSES][MIX_N];
 static int gStageReady;
 
 /* The frame being built (voices_frame hands it over), interleaved left, right. */
-static float gFrame[2 * MIX_N * 16];
+static float gFrame[2 * MIX_N * 16] __attribute__((aligned(128)));
 static uint32_t gFrameSamples;
 
 static float* bus_of(uint32_t index) {
     if (index >= MIX_BUS_EFFECT0 && index < MIX_BUS_EFFECT0 + 4u) return gFx[index - MIX_BUS_EFFECT0].input;
     return index != 0 && index < MIX_BUSES ? gBus[index] : NULL;
+}
+
+int gBusPpu; /* debug: opt busppu 1 (the bus stage on the PPU, as before) */
+static MixFx* gFxJob;
+static float gFrameSpare[2 * MIX_N] __attribute__((aligned(128)));
+/* The lines for the mixer SPU (mix_voice.h MixFx): their delay memory and filter weights kept as effects_begin keeps them. */
+static MixFx* effects_for_spu(float gain, float* out) {
+    if (!gFxJob) gFxJob = (MixFx*)memalign(128, sizeof(MixFx));
+    if (!gFxJob) return NULL;
+    memset(gFxJob, 0, sizeof(*gFxJob));
+    gFxJob->gain = gain, gFxJob->out = (uint64_t)(uintptr_t)out;
+    for (int line = 0; line < 4 && gEffects; line++) {
+        Effect* e = &gFx[line];
+        const NebulaEffectLine* c = &gEffects[line];
+        if (!e->valid || c->generation != e->generation || c->subframes != e->subframes) {
+            e->valid = 1;
+            e->generation = c->generation, e->subframes = c->subframes;
+            free(e->delay);
+            e->length = c->subframes * MIX_N;
+            if (e->length == 0) e->length = MIX_N;
+            e->delay = (float*)memalign(128, ((size_t)e->length * sizeof(float) + 127u) & ~(size_t)127u);
+            if (e->delay) memset(e->delay, 0, (size_t)e->length * sizeof(float));
+            e->position = 0;
+            e->epoch++;
+            memset(e->hist_a, 0, sizeof(e->hist_a));
+            memset(e->hist_b, 0, sizeof(e->hist_b));
+        }
+        if (c->filter == 0 || c->subframes == 0 || !e->delay) continue;
+        if (!e->fir_set || memcmp(e->fir_key, c->fir, sizeof(e->fir_key)) != 0) {
+            double delays[8];
+            for (int k = 0; k < 8; k++) delays[k] = 8.0 - k;
+            e->reach = mix_delays_to_weights(c->fir, delays, 8, e->fir, 16);
+            memcpy(e->fir_key, c->fir, sizeof(e->fir_key));
+            e->fir_set = 1;
+        }
+        MixFxLine* l = &gFxJob->line[line];
+        l->on = 1, l->filter = c->filter, l->bus_a = c->bus_a, l->bus_b = c->bus_b, l->volume_a = c->volume_a, l->volume_b = c->volume_b;
+        l->reach = e->reach, l->epoch = e->epoch, l->length = e->length, l->delay = (uint64_t)(uintptr_t)e->delay;
+        memcpy(l->fir, e->fir, sizeof(l->fir));
+    }
+    return gFxJob;
 }
 
 static void effects_begin(void) {
@@ -592,8 +706,10 @@ static void effects_begin(void) {
             free(e->delay);
             e->length = c->subframes * MIX_N;
             if (e->length == 0) e->length = 1;
-            e->delay = (float*)calloc(e->length, sizeof(float));
+            e->delay = (float*)memalign(128, ((size_t)e->length * sizeof(float) + 127u) & ~(size_t)127u);
+            if (e->delay) memset(e->delay, 0, (size_t)e->length * sizeof(float));
             e->position = 0;
+            e->epoch++;
             memset(e->hist_a, 0, sizeof(e->hist_a));
             memset(e->hist_b, 0, sizeof(e->hist_b));
         }
@@ -688,9 +804,22 @@ void audio_voices_mix(float gain, uint32_t used) {
     }
     OSTATE("mixing voices");
     /* The voices into the buses. */
-    int done = 0;
+    int done = 0, busDone = 0;
 #if defined(__PPU__)
-    if (gSpuReady && count > 0) done = gSpuReady = spu_run(count);
+    if (gSpuReady && gSpuThreads == 1 && !gBusPpu) {
+        /* The one mixer SPU does the bus stage too and writes the subframe's samples (also with no voice playing: the
+           effects' tails go on). */
+        const int room = gFrameSamples + MIX_N <= sizeof(gFrame) / sizeof(gFrame[0]) / 2u;
+        MixFx* fx = effects_for_spu(gain * gVolMaster, room ? gFrame + 2u * gFrameSamples : gFrameSpare);
+        if (fx) {
+            done = gSpuReady = spu_run(count, fx);
+            if (done) {
+                busDone = 1;
+                if (room) gFrameSamples += MIX_N;
+            }
+        }
+    }
+    if (!done && gSpuReady && count > 0) done = gSpuReady = spu_run(count, NULL);
 #endif
     if (!done) {
         memset(gSpuBuses, 0, sizeof(float) * MIX_BUSES * MIX_N);
@@ -700,6 +829,12 @@ void audio_voices_mix(float gain, uint32_t used) {
     gVoicesMixed += count;
     if (count > gMostVoices) gMostVoices = count;
 
+    if (busDone) {
+        gMixNs += smg_now_ns() - t0;
+        gMixes++;
+        OSTATE("in the game after voices_mix");
+        return;
+    }
     /* The bus stage. */
     memset(gBus, 0, sizeof(gBus));
     OSTATE("preparing effects");
@@ -785,11 +920,18 @@ static void dump(const float* frames, uint32_t n) { (void)frames, (void)n; }
 #endif
 
 void movie_audio_mix(float* frame, uint32_t n) __attribute__((weak));
+double gOutSquares; uint32_t gOutSamples; float gOutPeak;
 void audio_voices_frame(void) {
     OSTATE("publishing mixed frame");
     const uint32_t n = gFrameSamples;
     gFrameSamples = 0;
     if (movie_audio_mix) movie_audio_mix(gFrame, n); /* movie.c: a movie's sound, with the game's */
+    {   /* the level of what goes out, for the report (a check that the bus stage on the SPU sounds as the PPU's did) */
+        extern double gOutSquares; extern uint32_t gOutSamples; extern float gOutPeak;
+        float sum = 0.0f, peak = gOutPeak;
+        for (uint32_t i = 0; i < 2u * n; i++) { const float v = gFrame[i]; sum += v * v; if (v > peak) peak = v; else if (-v > peak) peak = -v; }
+        gOutSquares += sum, gOutSamples += 2u * n, gOutPeak = peak;
+    }
     dump(gFrame, n);
     for (uint32_t i = 0; i < n && gFifoWrite - gFifoRead < FIFO_FRAMES; i++) {
         const uint32_t at = gFifoWrite % FIFO_FRAMES;
@@ -851,10 +993,14 @@ static void output_main(void* arg) {
             write = (read + 1u) % blocks;
             ahead = 1;
         }
-        while (ahead < 8u && gRunning) {
-            produce(ring + write * blockFloats, AUDIO_BLOCK_SAMPLES);
-            write = (write + 1u) % blocks;
-            ahead++;
+        {
+            const uint64_t t = smg_now_ns();
+            while (ahead < 8u && gRunning) {
+                produce(ring + write * blockFloats, AUDIO_BLOCK_SAMPLES);
+                write = (write + 1u) % blocks;
+                ahead++;
+            }
+            gProduceNs += smg_now_ns() - t, gProduceWakes++;
         }
         gObservedWrite = write;
         OSTATE("sleeping");
@@ -965,6 +1111,14 @@ int audio_shutdown(void) {
 
 void audio_report(char* out, unsigned size) {
 #if defined(__PPU__)
+    if (gSpuRuns) {
+        const double r = (double)gSpuRuns, us = 1e6 / 79.8e6;
+        smg_log("[audio-spu] a subframe on the SPU (%s resampler): source %.0f us (reads %.0f), filters %.0f, mixing %.0f, entries DMA %.0f, bus stage %.0f; whole %.0f us avg %.0f max; %.1f oscillator voices\n",
+                gMixDouble ? "double" : "fixed-point", gSpuStage[0] / r * us, gSpuStage[7] / r * us, gSpuStage[1] / r * us, gSpuStage[2] / r * us, gSpuStage[4] / r * us, gSpuStage[5] / r * us, gSpuStage[6] / r * us,
+                gSpuStageMax * us, gSpuStage[3] / r);
+    }
+    for (int k = 0; k < 8; k++) gSpuStage[k] = 0;
+    gSpuStageMax = 0;
     const double spu = gSpuRuns ? (double)gSpuNs / gSpuRuns / 1000.0 : 0.0, spuMax = (double)gSpuMaxNs / 1000.0;
     gSpuNs = gSpuMaxNs = 0, gSpuRuns = 0;
     const int onSpu = gSpuReady;
@@ -974,6 +1128,21 @@ void audio_report(char* out, unsigned size) {
 #endif
     uint32_t ready = 0;
     for (uint32_t s = 0; s < SLOTS; s++) ready += gSlotState[s] == READY;
+    {
+        /* What the output thread takes of the PPU (it runs above the game and render threads): awake less the waits on the SPU. */
+        const uint64_t now = smg_now_ns();
+        const double seconds = gProduceSince ? (double)(now - gProduceSince) / 1e9 : 0.0;
+        if (seconds > 0.5)
+            smg_log("[audio-ppu] output thread: %.1f ms a second awake, %.1f ms a second of that waiting for the mixer SPU: %.1f ms a second of PPU work in %.0f wake-ups a second\n",
+                    (double)gProduceNs / 1e6 / seconds, (double)gSpuAllNs / 1e6 / seconds, (double)(gProduceNs - gSpuAllNs) / 1e6 / seconds, gProduceWakes / seconds);
+        {
+            extern double gOutSquares; extern uint32_t gOutSamples; extern float gOutPeak; extern int gBusPpu;
+            smg_log("[audio-level] output RMS %.5f peak %.4f over %u samples; bus stage on the %s\n", gOutSamples ? sqrt(gOutSquares / gOutSamples) : 0.0, (double)gOutPeak,
+                    gOutSamples, gSpuReady && gSpuThreads == 1 && !gBusPpu ? "SPU" : "PPU");
+            gOutSquares = 0.0, gOutSamples = 0, gOutPeak = 0.0f;
+        }
+        gProduceSince = now, gProduceNs = gSpuAllNs = 0, gProduceWakes = 0;
+    }
     snprintf(out, size,
              "audio: %u subframes (%.0f us each, mixer on the %s %.0f us avg %.0f max), %u voices mixed (most %u); cache %u/%u chunks, "
              "%u loads, %u misses, %u unresolved reads, %u held, %u full; %u underruns, %u silent blocks",

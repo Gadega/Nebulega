@@ -42,6 +42,10 @@ public:
     void setFrame(f32 frame) {
         mFrame = frame;
     }
+#if defined(NEBULA_PS3)
+    // getTransformWithRotation will be asked at this frame in the animation step to come (Clip.cpp).
+    void ps3Ahead(f32 frame) const;
+#endif
     u8 getKind() const {
         return mFile->kind;
     }
